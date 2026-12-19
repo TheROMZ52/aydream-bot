@@ -88,7 +88,7 @@ public class AydreamScreen extends Screen {
         int available = Math.max(240, width - left - 34);
         int gap = 10;
         int buttonW = Math.max(86, (available - gap * 2) / 3);
-        int top = 184;
+        int top = 252;
         int[] columns = {left, left + buttonW + gap, left + (buttonW + gap) * 2};
 
         addButton(columns[0], top, buttonW, 28, "Movement", () -> open("movement"));
@@ -141,7 +141,7 @@ public class AydreamScreen extends Screen {
 
     private void buildCategory() {
         int left = contentLeft() + 15;
-        int top = 82;
+        int top = 132;
         if (category.startsWith("player:")) {
             buildPlayerDetail(category.substring(7));
             return;
@@ -264,7 +264,7 @@ public class AydreamScreen extends Screen {
 
     private void buildPlayers() {
         int left = contentLeft() + 15;
-        int top = 92;
+        int top = 132;
 
         if (nearbyPlayers.isEmpty()) {
             contextText = apiOnline ? "No players detected." : "Bot API is offline.";
@@ -311,7 +311,7 @@ public class AydreamScreen extends Screen {
 
     private void buildPlayerDetail(String player) {
         int left = contentLeft() + 35;
-        int top = 98;
+        int top = 132;
         contextText = findPlayerDisplay(player);
 
         addButton(left, top, 185, 30, "Follow", () -> apiAction("!follow " + player));
@@ -331,7 +331,7 @@ public class AydreamScreen extends Screen {
 
     private void buildHomes() {
         int left = contentLeft() + 15;
-        int top = 92;
+        int top = 132;
         addButton(left, top, 185, 28, "Save Current", () -> apiAction("!sethome"));
         addButton(left + 195, top, 185, 28, "Refresh", this::forceRefresh);
         addButton(left + 390, top, 185, 28, "Home", () -> apiAction("!home"));
@@ -354,7 +354,7 @@ public class AydreamScreen extends Screen {
 
     private void buildAutomation() {
         int left = contentLeft() + 15;
-        int top = 92;
+        int top = 132;
         addButton(left, top, 185, 28, "Auto Eat", () -> apiAction("!eat"));
         addButton(left + 195, top, 185, 28, "Autopilot On", () -> apiAction("!autopilot on"));
         addButton(left + 390, top, 185, 28, "Autopilot Off", () -> apiAction("!autopilot off"));
@@ -367,7 +367,7 @@ public class AydreamScreen extends Screen {
 
     private void buildActivity() {
         int left = contentLeft() + 15;
-        int top = 92;
+        int top = 132;
         addButton(left, top, 185, 28, "Refresh", this::forceRefresh);
         addButton(left + 195, top, 185, 28, "Stop", () -> apiAction("!stop"));
         addButton(left + 390, top, 185, 28, "Clear", () -> apiAction("!clear"));
@@ -377,7 +377,7 @@ public class AydreamScreen extends Screen {
     private void buildInventory() {
         if (inventoryItems.isEmpty()) refreshInventory();
         int left = contentLeft() + 15;
-        int top = 92;
+        int top = 132;
 
         addButton(left, top, 190, 28, "Refresh Inventory", this::refreshInventory);
         addButton(left + 200, top, 190, 28, "Equip Armor", () -> apiAction("!armor"));
@@ -462,7 +462,7 @@ public class AydreamScreen extends Screen {
 
     private void buildUpdates() {
         int left = contentLeft() + 35;
-        int top = 98;
+        int top = 132;
         contextText = "Automatic update check uses the Aydream GitHub release.";
         if (updateInfo.available()) {
             addButton(left, top + 70, 180, 30, "Download Update", this::downloadUpdate);
@@ -506,7 +506,7 @@ public class AydreamScreen extends Screen {
 
     private void buildSettings() {
         int left = contentLeft() + 20;
-        int top = 108;
+        int top = 130;
         int w = Math.min(470, Math.max(190, width - left - 38));
 
         urlField = new net.minecraft.client.gui.widget.TextFieldWidget(textRenderer, left, top, w, 22, Text.literal("Local Bot API URL"));
@@ -534,7 +534,7 @@ public class AydreamScreen extends Screen {
 
     private void buildActions() {
         int left = contentLeft() + 35;
-        int top = 98;
+        int top = 132;
         addButton(left, top, 130, 30, actionsBusy ? "Running..." : "Run", this::runGitHubWorkflow);
         addButton(left + 145, top, 130, 30, "Stop", this::stopGitHubWorkflow);
         addButton(left + 290, top, 130, 30, "Refresh", this::refreshGitHubActions);
@@ -1067,7 +1067,7 @@ public class AydreamScreen extends Screen {
             }
             if (category.equals("settings")) {
                 context.drawText(textRenderer, Text.literal("LOCAL CONNECTION"), panelX + 22, 220, AydreamTheme.ACCENT, true);
-                context.drawText(textRenderer, Text.literal(settingsMessage), panelX + 22, 239, apiOnline ? AydreamTheme.GREEN : AydreamTheme.MUTED, false);
+                context.drawText(textRenderer, Text.literal(settingsMessage), panelX + 22, 270, apiOnline ? AydreamTheme.GREEN : AydreamTheme.MUTED, false);
             }
             if (category.equals("updates")) {
                 context.drawText(textRenderer, Text.literal("INSTALLED  " + AydreamUpdater.currentVersion()), panelX + 22, 142, AydreamTheme.MUTED, false);
