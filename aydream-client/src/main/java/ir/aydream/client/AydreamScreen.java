@@ -679,27 +679,6 @@ public class AydreamScreen extends Screen {
         }
     }
 
-    private Path configPath() {
-        return MinecraftClient.getInstance().runDirectory.toPath().resolve("config").resolve("aydream-client.properties");
-    }
-
-    private String normalizeApiUrl(String value) {
-        if (value == null || value.isBlank()) return "http://127.0.0.1:31880";
-        try {
-            URI uri = URI.create(value.trim());
-            String scheme = uri.getScheme();
-            String host = uri.getHost();
-            if (!"http".equalsIgnoreCase(scheme)) return "http://127.0.0.1:31880";
-            if (!"127.0.0.1".equals(host) && !"localhost".equalsIgnoreCase(host)) return "http://127.0.0.1:31880";
-            if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) return "http://127.0.0.1:31880";
-            int port = uri.getPort();
-            if (port < 1 || port > 65535) return "http://127.0.0.1:31880";
-            return "http://" + host + ":" + port;
-        } catch (Exception ignored) {
-            return "http://127.0.0.1:31880";
-        }
-    }
-
     private HttpRequest buildRequest(String path, String method, String body) {
         HttpRequest request = aydreamApi.buildRequest(apiBaseUrl, apiToken, path, method, body);
         if (request == null) apiOnline = false;
@@ -707,39 +686,21 @@ public class AydreamScreen extends Screen {
     }
 
     private void loadConfig() {
-        try {
-            Path path = configPath();
-            if (!Files.exists(path)) return;
-            java.util.Properties properties = new java.util.Properties();
-            try (var input = Files.newInputStream(path)) {
-                properties.load(input);
-            }
-            apiBaseUrl = normalizeApiUrl(properties.getProperty("api.url", "http://127.0.0.1:31880"));
-            apiToken = properties.getProperty("api.token", "");
-            githubToken = properties.getProperty("github.token", "");
-        } catch (Exception ignored) {
-            apiBaseUrl = "http://127.0.0.1:31880";
-        }
+        AydreamConfig config = AydreamConfig.load(MinecraftClient.getInstance().runDirectory.toPath());
+        apiBaseUrl = config.apiUrl();
+        apiToken = config.apiToken();
+        githubToken = config.githubToken();
     }
 
     private void saveConfig() {
-        if (urlField != null) apiBaseUrl = normalizeApiUrl(urlField.getText());
+        if (urlField != null) apiBaseUrl = AydreamConfig.normalizeApiUrl(urlField.getText());
         if (tokenField != null) apiToken = tokenField.getText().trim();
         if (githubTokenField != null) githubToken = githubTokenField.getText().trim();
-        try {
-            Path path = configPath();
-            Files.createDirectories(path.getParent());
-            java.util.Properties properties = new java.util.Properties();
-            properties.setProperty("api.url", apiBaseUrl);
-            properties.setProperty("api.token", apiToken);
-            properties.setProperty("github.token", githubToken);
-            try (var output = Files.newOutputStream(path, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                properties.store(output, "Aydream Client");
-            }
-            settingsMessage = "Saved";
-        } catch (Exception error) {
-            settingsMessage = "Save failed";
-        }
+        boolean saved = AydreamConfig.save(
+            MinecraftClient.getInstance().runDirectory.toPath(),
+            new AydreamConfig(apiBaseUrl, apiToken, githubToken)
+        );
+        settingsMessage = saved ? "Saved" : "Save failed";
     }
 
     private void resetConfig() {
