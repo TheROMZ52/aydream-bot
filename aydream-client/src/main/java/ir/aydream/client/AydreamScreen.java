@@ -354,7 +354,7 @@ public class AydreamScreen extends Screen {
 
     private void buildAutomation() {
         int left = contentLeft() + 15;
-        int top = 132;
+        int top = 190;
         addButton(left, top, 185, 28, "Auto Eat", () -> apiAction("!eat"));
         addButton(left + 195, top, 185, 28, "Autopilot On", () -> apiAction("!autopilot on"));
         addButton(left + 390, top, 185, 28, "Autopilot Off", () -> apiAction("!autopilot off"));
@@ -377,7 +377,7 @@ public class AydreamScreen extends Screen {
     private void buildInventory() {
         if (inventoryItems.isEmpty()) refreshInventory();
         int left = contentLeft() + 15;
-        int top = 132;
+        int top = 170;
 
         addButton(left, top, 190, 28, "Refresh Inventory", this::refreshInventory);
         addButton(left + 200, top, 190, 28, "Equip Armor", () -> apiAction("!armor"));
@@ -534,7 +534,7 @@ public class AydreamScreen extends Screen {
 
     private void buildActions() {
         int left = contentLeft() + 35;
-        int top = 132;
+        int top = 205;
         addButton(left, top, 130, 30, actionsBusy ? "Running..." : "Run", this::runGitHubWorkflow);
         addButton(left + 145, top, 130, 30, "Stop", this::stopGitHubWorkflow);
         addButton(left + 290, top, 130, 30, "Refresh", this::refreshGitHubActions);
@@ -1066,8 +1066,8 @@ public class AydreamScreen extends Screen {
                 context.drawText(textRenderer, Text.literal("TheROMZ52 / aydream-bot  •  aydream-client.yml"), panelX + 22, 190, AydreamTheme.DIM, false);
             }
             if (category.equals("settings")) {
-                context.drawText(textRenderer, Text.literal("LOCAL CONNECTION"), panelX + 22, 220, AydreamTheme.ACCENT, true);
-                context.drawText(textRenderer, Text.literal(settingsMessage), panelX + 22, 270, apiOnline ? AydreamTheme.GREEN : AydreamTheme.MUTED, false);
+                context.drawText(textRenderer, Text.literal("LOCAL CONNECTION"), panelX + 22, 280, AydreamTheme.ACCENT, true);
+                context.drawText(textRenderer, Text.literal(settingsMessage), panelX + 22, 299, apiOnline ? AydreamTheme.GREEN : AydreamTheme.MUTED, false);
             }
             if (category.equals("updates")) {
                 context.drawText(textRenderer, Text.literal("INSTALLED  " + AydreamUpdater.currentVersion()), panelX + 22, 142, AydreamTheme.MUTED, false);
