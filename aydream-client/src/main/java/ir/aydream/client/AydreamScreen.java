@@ -6,7 +6,6 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.text.Text;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public class AydreamScreen extends Screen {
@@ -149,83 +148,34 @@ public class AydreamScreen extends Screen {
             return;
         }
 
-        List<Entry> entries = new ArrayList<>();
-
-        switch (category) {
-            case "movement" -> entries.addAll(List.of(
-                e("Follow", "!follow"),
-                e("Come", "!come"),
-                e("Wander", "!wander"),
-                e("Autopilot On", "!autopilot on"),
-                e("Autopilot Off", "!autopilot off"),
-                e("Sprint On", "!sprint on"),
-                e("Sprint Off", "!sprint off"),
-                e("Sneak On", "!sneak on"),
-                e("Sneak Off", "!sneak off"),
-                e("Jump", "!jump 2"),
-                e("Stop", "!stop")
-            ));
-            case "combat" -> entries.addAll(List.of(
-                e("Weapon", "!weapon"),
-                e("Totem", "!totem"),
-                e("Attack", "!attack"),
-                e("Status", "!status"),
-                e("Stop Combat", "!stop")
-            ));
-            case "homes" -> entries.addAll(List.of(
-                e("Home", "!home"),
-                e("Set Home", "!sethome"),
-                e("Delete Home", "!delhome"),
-                e("Where", "!coords")
-            ));
-            case "automation" -> entries.addAll(List.of(
-                e("Auto Eat", "!eat"),
-                e("Autopilot On", "!autopilot on"),
-                e("Autopilot Off", "!autopilot off"),
-                e("Clear Tasks", "!clear"),
-                e("Stop", "!stop")
-            ));
-            case "inventory" -> entries.addAll(List.of(
-                e("Inventory", "!inv"),
-                e("Armor", "!armor"),
-                e("Best Weapon", "!weapon"),
-                e("Best Tool", "!tool"),
-                e("Eat", "!eat"),
-                e("Hand", "!hand"),
-                e("Clear", "!clear")
-            ));
-            case "info" -> entries.addAll(List.of(
-                e("Players", "!players"),
-                e("Health", "!health"),
-                e("Near", "!near 10"),
-                e("Status", "!status"),
-                e("Position", "!coords"),
-                e("Time", "!time"),
-                e("Look", "!look"),
-                e("Scan", "!scan 16")
-            ));
-        }
-
-        int perPage = 10;
+        List<AydreamCommands.Entry> entries = AydreamCommands.forCategory(category);
+        int available = contentWidth() - 30;
+        int gap = 10;
+        int cols = AydreamLayout.columns(available, 150, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+        int rowHeight = 34;
+        int rows = Math.max(1, (height - top - 70) / rowHeight);
+        int perPage = rows * cols;
+        if (page * perPage >= entries.size()) page = 0;
         int start = page * perPage;
         int end = Math.min(start + perPage, entries.size());
 
         for (int i = start; i < end; i++) {
-            Entry entry = entries.get(i);
-            int col = (i - start) % 2;
-            int row = (i - start) / 2;
-            addButton(left + col * 205, top + row * 34, 195, 28, entry.label, () -> apiAction(entry.command));
+            AydreamCommands.Entry entry = entries.get(i);
+            int col = (i - start) % cols;
+            int row = (i - start) / cols;
+            addButton(left + col * (cellW + gap), top + row * rowHeight, cellW, 28, entry.label(), () -> apiAction(entry.command()));
         }
 
+        int navY = Math.min(top + rows * rowHeight + 6, height - 40);
         if (start > 0) {
-            addButton(left, top + 178, 80, 24, "<", () -> {
+            addButton(left, navY, 80, 24, "<", () -> {
                 page--;
                 init();
             });
         }
-
         if (end < entries.size()) {
-            addButton(left + 90, top + 178, 80, 24, ">", () -> {
+            addButton(left + 90, navY, 80, 24, ">", () -> {
                 page++;
                 init();
             });
@@ -281,16 +231,14 @@ public class AydreamScreen extends Screen {
     }
 
     private void buildPlayerDetail(String player) {
-        int left = contentLeft() + 35;
-        int top = 132;
         contextText = findPlayerDisplay(player);
-
-        addButton(left, top, 185, 30, "Follow", () -> apiAction("!follow " + player));
-        addButton(left + 200, top, 185, 30, "Come", () -> apiAction("!come " + player));
-        addButton(left, top + 40, 185, 30, "Attack", () -> apiAction("!attack " + player));
-        addButton(left + 200, top + 40, 185, 30, "Look At", () -> apiAction("!look " + player));
-        addButton(left, top + 80, 185, 30, "Stop", () -> apiAction("!stop"));
-        addButton(left + 200, top + 80, 185, 30, "Back", () -> open("players"));
+        addGrid(132, 140, 30, 10,
+            cell("Follow", () -> apiAction("!follow " + player)),
+            cell("Come", () -> apiAction("!come " + player)),
+            cell("Attack", () -> apiAction("!attack " + player)),
+            cell("Look At", () -> apiAction("!look " + player)),
+            cell("Stop", () -> apiAction("!stop")),
+            cell("Back", () -> open("players")));
     }
 
     private String findPlayerDisplay(String player) {
@@ -302,46 +250,48 @@ public class AydreamScreen extends Screen {
 
     private void buildHomes() {
         int left = contentLeft() + 15;
-        int top = 132;
-        addButton(left, top, 185, 28, "Save Current", () -> apiAction("!sethome"));
-        addButton(left + 195, top, 185, 28, "Refresh", this::forceRefresh);
-        addButton(left + 390, top, 185, 28, "Home", () -> apiAction("!home"));
+        int available = contentWidth() - 30;
+        int bottom = addGrid(132, 120, 28, 8,
+            cell("Save Current", () -> apiAction("!sethome")),
+            cell("Refresh", this::forceRefresh),
+            cell("Home", () -> apiAction("!home")));
 
         if (botState.savedHomes.isEmpty()) {
             contextText = botState.apiOnline ? "No saved homes." : "Bot API is offline.";
             return;
         }
 
+        int gap = 10;
+        int cols = AydreamLayout.columns(available, 250, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+        int deleteW = 75;
         for (int i = 0; i < botState.savedHomes.size(); i++) {
             String home = botState.savedHomes.get(i);
-            int col = i % 2;
-            int row = i / 2;
-            int x = left + col * 290;
-            int y = top + 42 + row * 48;
-            addButton(x, y, 185, 28, "Go: " + home, () -> apiAction("!home " + home));
-            addButton(x + 190, y, 75, 28, "Delete", () -> apiAction("!delhome " + home));
+            int x = left + (i % cols) * (cellW + gap);
+            int y = bottom + 6 + (i / cols) * 40;
+            if (y > height - 40) break;
+            addButton(x, y, cellW - deleteW - 5, 28, "Go: " + home, () -> apiAction("!home " + home));
+            addButton(x + cellW - deleteW, y, deleteW, 28, "Delete", () -> apiAction("!delhome " + home));
         }
     }
 
     private void buildAutomation() {
-        int left = contentLeft() + 15;
-        int top = 190;
-        addButton(left, top, 185, 28, "Auto Eat", () -> apiAction("!eat"));
-        addButton(left + 195, top, 185, 28, "Autopilot On", () -> apiAction("!autopilot on"));
-        addButton(left + 390, top, 185, 28, "Autopilot Off", () -> apiAction("!autopilot off"));
-        addButton(left, top + 40, 185, 28, "Wander", () -> apiAction("!wander"));
-        addButton(left + 195, top + 40, 185, 28, "Clear Tasks", () -> apiAction("!clear"));
-        addButton(left + 390, top + 40, 185, 28, "Stop Everything", () -> apiAction("!stop"));
-        addButton(left, top + 80, 185, 28, "Refresh Status", this::forceRefresh);
+        addGrid(190, 150, 28, 10,
+            cell("Auto Eat", () -> apiAction("!eat")),
+            cell("Autopilot On", () -> apiAction("!autopilot on")),
+            cell("Autopilot Off", () -> apiAction("!autopilot off")),
+            cell("Wander", () -> apiAction("!wander")),
+            cell("Clear Tasks", () -> apiAction("!clear")),
+            cell("Stop Everything", () -> apiAction("!stop")),
+            cell("Refresh Status", this::forceRefresh));
         contextText = "Task: " + botState.botTask + "  |  Busy: " + botState.botBusy;
     }
 
     private void buildActivity() {
-        int left = contentLeft() + 15;
-        int top = 190;
-        addButton(left, top, 185, 28, "Refresh", this::forceRefresh);
-        addButton(left + 195, top, 185, 28, "Stop", () -> apiAction("!stop"));
-        addButton(left + 390, top, 185, 28, "Clear", () -> apiAction("!clear"));
+        addGrid(190, 150, 28, 10,
+            cell("Refresh", this::forceRefresh),
+            cell("Stop", () -> apiAction("!stop")),
+            cell("Clear", () -> apiAction("!clear")));
         contextText = "Last activity: " + botState.lastActivity;
     }
 
@@ -407,20 +357,20 @@ public class AydreamScreen extends Screen {
         githubTokenField.setText(session.config().githubToken());
         addDrawableChild(githubTokenField);
 
-        addButton(left, top + 100, 112, 28, "Save Settings", this::saveConfig);
-        addButton(left + 122, top + 100, 112, 28, "Test API", this::testConnection);
-        addButton(left + 244, top + 100, 112, 28, "Reset", this::resetConfig);
+        addGrid(top + 100, 100, 28, 8,
+            cell("Save Settings", this::saveConfig),
+            cell("Test API", this::testConnection),
+            cell("Reset", this::resetConfig));
         contextText = "The API is restricted to this computer. Tokens are stored in the local Minecraft config.";
     }
 
     private String contextText = "";
 
     private void buildActions() {
-        int left = contentLeft() + 35;
-        int top = 205;
-        addButton(left, top, 130, 30, actions.busy() ? "Running..." : "Run", session::runGithubWorkflow);
-        addButton(left + 145, top, 130, 30, "Stop", session::stopGithubWorkflow);
-        addButton(left + 290, top, 130, 30, "Refresh", () -> session.refreshGithubActions(true));
+        addGrid(205, 110, 30, 10,
+            cell(actions.busy() ? "Running..." : "Run", session::runGithubWorkflow),
+            cell("Stop", session::stopGithubWorkflow),
+            cell("Refresh", () -> session.refreshGithubActions(true)));
         contextText = "Workflow: aydream-client.yml";
     }
 
@@ -612,10 +562,25 @@ public class AydreamScreen extends Screen {
         return false;
     }
 
-    private Entry e(String label, String command) {
-        return new Entry(label, command);
+    private record Cell(String label, Runnable action) {}
+
+    private static Cell cell(String label, Runnable action) {
+        return new Cell(label, action);
     }
 
-    private record Entry(String label, String command) {}
+    /** Adds responsive rows of equally wide buttons; returns the y just below the last row. */
+    private int addGrid(int top, int minWidth, int cellHeight, int gap, Cell... cells) {
+        int left = contentLeft() + 15;
+        int available = contentWidth() - 30;
+        int cols = AydreamLayout.columns(available, minWidth, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+        for (int i = 0; i < cells.length; i++) {
+            Cell c = cells[i];
+            addButton(left + (i % cols) * (cellW + gap), top + (i / cols) * (cellHeight + gap), cellW, cellHeight, c.label(), c.action());
+        }
+        int rows = (cells.length + cols - 1) / cols;
+        return top + rows * (cellHeight + gap);
+    }
+
 }
 
