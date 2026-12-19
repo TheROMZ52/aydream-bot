@@ -6,40 +6,19 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.text.Text;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-
 import java.util.ArrayList;
 import java.util.List;
 
 public class AydreamScreen extends Screen {
     private final Screen parent;
-    private final AydreamBotState botState = new AydreamBotState();
+    private final AydreamSession session;
+    private final AydreamBotState botState;
+    private final AydreamActionsState actions;
     private String category = "dashboard";
     private int page = 0;
-    private String apiBaseUrl = "http://127.0.0.1:31880";
-    private String apiToken = "";
-    private String githubToken = "";
     private net.minecraft.client.gui.widget.TextFieldWidget githubTokenField;
-    private volatile String actionsStatus = "Not checked";
-    private volatile String actionsLog = "Open GitHub Actions to load the latest workflow status.";
-    private volatile long activeRunId = 0L;
-    private volatile boolean actionsBusy = false;
-    private long nextActionsRefresh = 0L;
     private net.minecraft.client.gui.widget.TextFieldWidget urlField;
     private net.minecraft.client.gui.widget.TextFieldWidget tokenField;
-    private volatile String settingsMessage = "";
-    private final HttpClient apiClient = HttpClient.newHttpClient();
-    private final AydreamApiClient aydreamApi = new AydreamApiClient(apiClient);
-    private volatile AydreamUpdater.UpdateInfo updateInfo = AydreamUpdater.UpdateInfo.none();
-    private volatile String updateMessage = "";
-    private long nextRefresh = 0L;
-    private long nextUpdateCheck = 0L;
 
     private static final int PANEL = 0xD91A1D26;
     private static final int PANEL_LIGHT = 0xE0262935;
@@ -55,17 +34,19 @@ public class AydreamScreen extends Screen {
     public AydreamScreen(Screen parent) {
         super(Text.literal("Aydream Client"));
         this.parent = parent;
+        this.session = new AydreamSession(MinecraftClient.getInstance().runDirectory.toPath(), this::onSessionChange);
+        this.botState = session.botState();
+        this.actions = session.actions();
     }
 
     @Override
     protected void init() {
         clearChildren();
-        loadConfig();
         buildSidebar();
         if (category.equals("dashboard")) {
             buildDashboard();
-            checkForUpdates();
-            refreshStatus();
+            session.checkForUpdates(false);
+            session.refreshStatus(false);
         } else {
             buildCategory();
         }
@@ -92,7 +73,7 @@ public class AydreamScreen extends Screen {
         addButton(columns[1], top + 82, buttonW, 28, "Stop Everything", () -> apiAction("!stop"));
         addButton(columns[2], top + 82, buttonW, 28, "Refresh", this::forceRefresh);
         addButton(columns[0], top + 118, buttonW, 28, "Settings", () -> open("settings"));
-        addButton(columns[1], top + 118, buttonW, 28, updateInfo.available() ? "Update Ready" : "Updates", this::openUpdates);
+        addButton(columns[1], top + 118, buttonW, 28, session.updateInfo().available() ? "Update Ready" : "Updates", this::openUpdates);
         addButton(columns[2], top + 118, buttonW, 28, "Activity", () -> open("activity"));
     }
 
@@ -260,6 +241,7 @@ public class AydreamScreen extends Screen {
             return;
         }
 
+        if (page * 6 >= botState.nearbyPlayers.size()) page = 0;
         int start = page * 6;
         int end = Math.min(start + 6, botState.nearbyPlayers.size());
 
@@ -364,11 +346,10 @@ public class AydreamScreen extends Screen {
     }
 
     private void buildInventory() {
-        if (botState.inventoryItems.isEmpty()) refreshInventory();
         int left = contentLeft() + 15;
         int top = 170;
 
-        addButton(left, top, 190, 28, "Refresh Inventory", this::refreshInventory);
+        addButton(left, top, 190, 28, "Refresh Inventory", session::refreshInventory);
         addButton(left + 200, top, 190, 28, "Equip Armor", () -> apiAction("!armor"));
         addButton(left + 400, top, 190, 28, "Best Tool", () -> apiAction("!tool"));
 
@@ -385,45 +366,11 @@ public class AydreamScreen extends Screen {
         if (end < botState.inventoryItems.size()) addButton(left + 90, top + 190, 80, 24, ">", () -> { page++; init(); });
     }
 
-    private void refreshInventory() {
-        HttpRequest request = buildRequest("/api/inventory", "GET", null);
-        if (request == null) {
-            botState.inventoryItems = List.of();
-            return;
-        }
-        apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
-            if (response.statusCode() != 200) return;
-            AydreamJson.InventorySnapshot snapshot = AydreamJson.parseInventory(response.body());
-            botState.inventoryItems = snapshot.items();
-            botState.heldItem = snapshot.heldItem();
-            MinecraftClient.getInstance().execute(() -> {
-                if (MinecraftClient.getInstance().currentScreen == this) init();
-            });
-        }).exceptionally(error -> null);
-    }
-
-    private void checkForUpdates() {
-        long now = System.currentTimeMillis();
-        if (now < nextUpdateCheck) return;
-        nextUpdateCheck = now + 300000L;
-        AydreamUpdater.check(apiClient, info -> {
-            updateInfo = info;
-            MinecraftClient.getInstance().execute(() -> {
-                if (MinecraftClient.getInstance().currentScreen == this) init();
-            });
-        });
-    }
-
     private void openUpdates() {
         category = "updates";
         page = 0;
-        updateMessage = "";
-        AydreamUpdater.check(apiClient, updateInfo -> {
-            this.updateInfo = updateInfo;
-            MinecraftClient.getInstance().execute(() -> {
-                if (MinecraftClient.getInstance().currentScreen == this) init();
-            });
-        });
+        session.clearUpdateMessage();
+        session.checkForUpdates(true);
         init();
     }
 
@@ -431,44 +378,13 @@ public class AydreamScreen extends Screen {
         int left = contentLeft() + 35;
         int top = 132;
         contextText = "Automatic update check uses the Aydream GitHub release.";
-        if (updateInfo.available()) {
-            addButton(left, top + 70, 180, 30, "Download Update", this::downloadUpdate);
-            addButton(left + 190, top + 70, 180, 30, "Restart & Update", this::restartAndUpdate);
+        if (session.updateInfo().available()) {
+            addButton(left, top + 70, 180, 30, "Download Update", session::downloadUpdate);
+            addButton(left + 190, top + 70, 180, 30, "Restart & Update", session::restartAndUpdate);
             addButton(left + 380, top + 70, 120, 30, "Later", () -> open("dashboard"));
         } else {
             addButton(left, top + 70, 180, 30, "Check Again", this::openUpdates);
         }
-    }
-
-    private void downloadUpdate() {
-        updateMessage = "Downloading...";
-        AydreamUpdater.download(apiClient, updateInfo, result -> {
-            updateMessage = result;
-            if (result.equals("Update downloaded")) {
-                AydreamUpdater.markDownloaded(updateInfo.version());
-            }
-            MinecraftClient.getInstance().execute(() -> {
-                if (MinecraftClient.getInstance().currentScreen == this) init();
-            });
-        });
-    }
-
-    private void restartAndUpdate() {
-        updateMessage = "Preparing update...";
-        AydreamUpdater.download(apiClient, updateInfo, result -> {
-            if (!result.equals("Update downloaded")) {
-                updateMessage = result;
-                return;
-            }
-            MinecraftClient.getInstance().execute(() -> {
-                try {
-                    AydreamUpdater.scheduleReplacement(MinecraftClient.getInstance().runDirectory.toPath(), updateInfo.version());
-                    MinecraftClient.getInstance().scheduleStop();
-                } catch (Exception error) {
-                    updateMessage = "Restart failed";
-                }
-            });
-        });
     }
 
     private void buildSettings() {
@@ -478,17 +394,17 @@ public class AydreamScreen extends Screen {
 
         urlField = new net.minecraft.client.gui.widget.TextFieldWidget(textRenderer, left, top, w, 22, Text.literal("Local Bot API URL"));
         urlField.setMaxLength(200);
-        urlField.setText(apiBaseUrl);
+        urlField.setText(session.config().apiUrl());
         addDrawableChild(urlField);
 
         tokenField = new net.minecraft.client.gui.widget.TextFieldWidget(textRenderer, left, top + 32, w, 22, Text.literal("API Token"));
         tokenField.setMaxLength(200);
-        tokenField.setText(apiToken);
+        tokenField.setText(session.config().apiToken());
         addDrawableChild(tokenField);
 
         githubTokenField = new net.minecraft.client.gui.widget.TextFieldWidget(textRenderer, left, top + 64, w, 22, Text.literal("GitHub Token (optional)"));
         githubTokenField.setMaxLength(500);
-        githubTokenField.setText(githubToken);
+        githubTokenField.setText(session.config().githubToken());
         addDrawableChild(githubTokenField);
 
         addButton(left, top + 100, 112, 28, "Save Settings", this::saveConfig);
@@ -502,177 +418,41 @@ public class AydreamScreen extends Screen {
     private void buildActions() {
         int left = contentLeft() + 35;
         int top = 205;
-        addButton(left, top, 130, 30, actionsBusy ? "Running..." : "Run", this::runGitHubWorkflow);
-        addButton(left + 145, top, 130, 30, "Stop", this::stopGitHubWorkflow);
-        addButton(left + 290, top, 130, 30, "Refresh", this::refreshGitHubActions);
+        addButton(left, top, 130, 30, actions.busy() ? "Running..." : "Run", session::runGithubWorkflow);
+        addButton(left + 145, top, 130, 30, "Stop", session::stopGithubWorkflow);
+        addButton(left + 290, top, 130, 30, "Refresh", () -> session.refreshGithubActions(true));
         contextText = "Workflow: aydream-client.yml";
-        if (nextActionsRefresh == 0L || System.currentTimeMillis() >= nextActionsRefresh) refreshGitHubActions();
-    }
-
-    private HttpRequest githubRequest(String path, String method, String body) {
-        if (githubToken.isBlank()) {
-            actionsStatus = "GitHub token missing";
-            actionsLog = "Add a GitHub token in Settings.";
-            return null;
-        }
-        try {
-            HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create("https://api.github.com/repos/TheROMZ52/aydream-bot" + path))
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("Authorization", "Bearer " + githubToken)
-                .header("User-Agent", "AydreamClient");
-            if ("POST".equals(method)) {
-                builder.header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body == null ? "{}" : body));
-            } else {
-                builder.GET();
-            }
-            return builder.build();
-        } catch (Exception error) {
-            actionsStatus = "Request error";
-            actionsLog = error.getMessage() == null ? "Invalid GitHub request" : error.getMessage();
-            return null;
-        }
-    }
-
-    private void runGitHubWorkflow() {
-        if (actionsBusy) return;
-        HttpRequest request = githubRequest("/actions/workflows/aydream-client.yml/dispatches", "POST", "{\"ref\":\"main\"}");
-        if (request == null) return;
-        actionsBusy = true;
-        actionsStatus = "Dispatching workflow...";
-        actionsLog = "Starting aydream-client.yml";
-        apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
-            if (response.statusCode() == 204 || response.statusCode() == 200) {
-                actionsStatus = "Workflow dispatched";
-                actionsLog = "Workflow started. Refresh to see its run.";
-            } else {
-                actionsStatus = "Run failed: HTTP " + response.statusCode();
-                actionsLog = response.body().isBlank() ? "GitHub rejected the request." : response.body();
-            }
-            actionsBusy = false;
-            nextActionsRefresh = 0L;
-            MinecraftClient.getInstance().execute(() -> {
-                if (MinecraftClient.getInstance().currentScreen == this) init();
-            });
-        }).exceptionally(error -> {
-            actionsBusy = false;
-            actionsStatus = "GitHub offline";
-            actionsLog = error.getMessage() == null ? "Request failed" : error.getMessage();
-            return null;
-        });
-    }
-
-    private void stopGitHubWorkflow() {
-        if (activeRunId <= 0L) {
-            actionsStatus = "No active run found";
-            actionsLog = "Refresh the workflow status first.";
-            return;
-        }
-        HttpRequest request = githubRequest("/actions/runs/" + activeRunId + "/cancel", "POST", "{}");
-        if (request == null) return;
-        actionsStatus = "Stopping workflow...";
-        apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
-            actionsStatus = response.statusCode() == 202 ? "Cancel requested" : "Stop failed: HTTP " + response.statusCode();
-            actionsLog = response.body().isBlank() ? actionsStatus : response.body();
-            nextActionsRefresh = 0L;
-            MinecraftClient.getInstance().execute(() -> {
-                if (MinecraftClient.getInstance().currentScreen == this) init();
-            });
-        }).exceptionally(error -> {
-            actionsStatus = "GitHub offline";
-            actionsLog = error.getMessage() == null ? "Request failed" : error.getMessage();
-            return null;
-        });
-    }
-
-    private void refreshGitHubActions() {
-        nextActionsRefresh = System.currentTimeMillis() + 10000L;
-        HttpRequest request = githubRequest("/actions/workflows/aydream-client.yml/runs?per_page=1", "GET", null);
-        if (request == null) return;
-        apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
-            if (response.statusCode() != 200) {
-                actionsStatus = "Refresh failed: HTTP " + response.statusCode();
-                actionsLog = response.body().isBlank() ? "Could not load workflow runs." : response.body();
-                return;
-            }
-            String body = response.body();
-            String id = jsonNumber(body, "id");
-            activeRunId = id.isBlank() ? 0L : parseLong(id);
-            String status = jsonValue(body, "status");
-            String conclusion = jsonValue(body, "conclusion");
-            String title = jsonValue(body, "display_title");
-            String branch = jsonValue(body, "head_branch");
-            actionsStatus = status.isBlank() ? "No workflow runs found" : status + (conclusion.isBlank() || "null".equals(conclusion) ? "" : " / " + conclusion);
-            actionsLog = (title.isBlank() ? "Latest workflow run" : title) + (branch.isBlank() ? "" : " [" + branch + "]") + (activeRunId > 0 ? "  #" + activeRunId : "");
-            actionsBusy = "in_progress".equals(status) || "queued".equals(status) || "requested".equals(status);
-
-        }).exceptionally(error -> {
-            actionsStatus = "GitHub offline";
-            actionsLog = error.getMessage() == null ? "Request failed" : error.getMessage();
-            return null;
-        });
-    }
-
-    private String jsonValue(String json, String key) {
-        return AydreamJson.firstArrayObjectValue(json, "workflow_runs", key);
-    }
-
-    private String jsonNumber(String json, String key) {
-        return AydreamJson.firstArrayObjectNumber(json, "workflow_runs", key);
-    }
-
-    private long parseLong(String value) {
-        try {
-            return Long.parseLong(value);
-        } catch (Exception ignored) {
-            return 0L;
-        }
-    }
-
-    private HttpRequest buildRequest(String path, String method, String body) {
-        HttpRequest request = aydreamApi.buildRequest(apiBaseUrl, apiToken, path, method, body);
-        if (request == null) botState.apiOnline = false;
-        return request;
-    }
-
-    private void loadConfig() {
-        AydreamConfig config = AydreamConfig.load(MinecraftClient.getInstance().runDirectory.toPath());
-        apiBaseUrl = config.apiUrl();
-        apiToken = config.apiToken();
-        githubToken = config.githubToken();
     }
 
     private void saveConfig() {
-        if (urlField != null) apiBaseUrl = AydreamConfig.normalizeApiUrl(urlField.getText());
-        if (tokenField != null) apiToken = tokenField.getText().trim();
-        if (githubTokenField != null) githubToken = githubTokenField.getText().trim();
-        boolean saved = AydreamConfig.save(
-            MinecraftClient.getInstance().runDirectory.toPath(),
-            new AydreamConfig(apiBaseUrl, apiToken, githubToken)
-        );
-        settingsMessage = saved ? "Saved" : "Save failed";
-    }
-
-    private void resetConfig() {
-        apiBaseUrl = "http://127.0.0.1:31880";
-        apiToken = "";
-        githubToken = "";
-        settingsMessage = "Reset";
-        init();
+        session.saveConfig(fieldText(urlField, session.config().apiUrl()),
+            fieldText(tokenField, session.config().apiToken()),
+            fieldText(githubTokenField, session.config().githubToken()));
+        if (urlField != null) urlField.setText(session.config().apiUrl());
     }
 
     private void testConnection() {
-        saveConfig();
-        refreshStatus();
-        settingsMessage = "Testing...";
+        session.testConnection(fieldText(urlField, session.config().apiUrl()),
+            fieldText(tokenField, session.config().apiToken()),
+            fieldText(githubTokenField, session.config().githubToken()));
+        if (urlField != null) urlField.setText(session.config().apiUrl());
+    }
+
+    private void resetConfig() {
+        session.resetConfig();
+        init();
+    }
+
+    private static String fieldText(net.minecraft.client.gui.widget.TextFieldWidget field, String fallback) {
+        return field == null ? fallback : field.getText();
     }
 
     private void open(String value) {
         category = value;
         page = 0;
         init();
+        if (value.equals("inventory")) session.refreshInventory();
+        if (value.equals("actions")) session.refreshGithubActions(false);
     }
 
     private void addButton(int x, int y, int w, int h, String label, Runnable action) {
@@ -680,78 +460,23 @@ public class AydreamScreen extends Screen {
     }
 
     private void apiAction(String command) {
-        String json = "{\"command\":\"" + command.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
-        HttpRequest request = buildRequest("/api/action", "POST", json);
-        if (request == null) {
-            botState.actionMessage = "Invalid API URL";
-            botState.actionResponses = List.of();
-            return;
-        }
-        botState.actionMessage = "Running: " + command;
-        apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
-            if (response.statusCode() >= 200 && response.statusCode() < 300) {
-                List<String> messages = AydreamJson.stringArray(response.body(), "messages");
-                botState.actionResponses = messages;
-                botState.actionMessage = "Done: " + command;
-                if (!messages.isEmpty()) {
-                    MinecraftClient.getInstance().execute(() -> {
-                        if (MinecraftClient.getInstance().player != null) {
-                            for (String message : messages) {
-                                MinecraftClient.getInstance().player.sendMessage(Text.literal("[Aydream] " + message), false);
-                            }
-                        }
-                    });
-                }
-            } else {
-                botState.actionResponses = List.of();
-                botState.actionMessage = "Action failed";
-            }
-        }).exceptionally(error -> {
-            botState.actionResponses = List.of();
-            botState.actionMessage = "API offline";
-            return null;
-        });
+        session.runCommand(command);
     }
 
     private void forceRefresh() {
-        nextRefresh = 0L;
-        refreshStatus();
-        settingsMessage = "Refreshed";
+        session.forceRefresh();
     }
 
-    private void refreshStatus() {
-        long now = System.currentTimeMillis();
-        if (now < nextRefresh) return;
-        nextRefresh = now + 1000L;
-        HttpRequest request = buildRequest("/api/status", "GET", null);
-        if (request == null) return;
-        apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
-            if (response.statusCode() != 200) {
-                botState.apiOnline = false;
-                return;
-            }
-            String body = response.body();
-            AydreamJson.StatusSnapshot snapshot = AydreamJson.parseStatus(body);
-            botState.apiOnline = true;
-            settingsMessage = "Connected";
-            boolean changed = !snapshot.players().equals(botState.nearbyPlayers) || !snapshot.homes().equals(botState.savedHomes);
-            botState.nearbyPlayers = snapshot.players();
-            botState.savedHomes = snapshot.homes();
-            if (changed && category.equals("dashboard")) {
-                MinecraftClient.getInstance().execute(() -> {
-                    if (MinecraftClient.getInstance().currentScreen == this) init();
-                });
-            }
-            botState.botHealth = snapshot.health();
-            botState.botFood = snapshot.food();
-            botState.botTask = snapshot.task();
-            botState.botBusy = snapshot.busy();
-            botState.lastActivity = snapshot.lastActivity();
-            if (!snapshot.position().equals("--")) botState.botPosition = snapshot.position();
-        }).exceptionally(error -> {
-            botState.apiOnline = false;
-            return null;
-        });
+    /** Called on the main thread when session state changed; rebuild widgets only where they depend on it. */
+    private void onSessionChange(AydreamSession.Scope scope) {
+        if (MinecraftClient.getInstance().currentScreen != this) return;
+        boolean rebuild = switch (scope) {
+            case LISTS -> category.equals("dashboard") || category.equals("players") || category.equals("homes");
+            case INVENTORY -> category.equals("inventory");
+            case ACTIONS -> category.equals("actions");
+            case UPDATE -> category.equals("dashboard") || category.equals("updates");
+        };
+        if (rebuild) init();
     }
 
     private String extractPlayerName(String value) {
@@ -840,18 +565,18 @@ public class AydreamScreen extends Screen {
                 context.drawText(textRenderer, Text.literal(line), panelX + 22, 108, AydreamTheme.MUTED, false);
             }
             if (category.equals("actions")) {
-                context.drawText(textRenderer, Text.literal("WORKFLOW STATUS  " + actionsStatus), panelX + 22, 145, AydreamTheme.ACCENT, true);
-                context.drawText(textRenderer, Text.literal(actionsLog.length() > 110 ? actionsLog.substring(0, 110) + "…" : actionsLog), panelX + 22, 166, AydreamTheme.MUTED, false);
+                context.drawText(textRenderer, Text.literal("WORKFLOW STATUS  " + actions.status), panelX + 22, 145, AydreamTheme.ACCENT, true);
+                context.drawText(textRenderer, Text.literal(actions.log.length() > 110 ? actions.log.substring(0, 110) + "…" : actions.log), panelX + 22, 166, AydreamTheme.MUTED, false);
                 context.drawText(textRenderer, Text.literal("TheROMZ52 / aydream-bot  •  aydream-client.yml"), panelX + 22, 190, AydreamTheme.DIM, false);
             }
             if (category.equals("settings")) {
                 context.drawText(textRenderer, Text.literal("LOCAL CONNECTION"), panelX + 22, 280, AydreamTheme.ACCENT, true);
-                context.drawText(textRenderer, Text.literal(settingsMessage), panelX + 22, 299, botState.apiOnline ? AydreamTheme.GREEN : AydreamTheme.MUTED, false);
+                context.drawText(textRenderer, Text.literal(session.settingsMessage()), panelX + 22, 299, botState.apiOnline ? AydreamTheme.GREEN : AydreamTheme.MUTED, false);
             }
             if (category.equals("updates")) {
                 context.drawText(textRenderer, Text.literal("INSTALLED  " + AydreamUpdater.currentVersion()), panelX + 22, 142, AydreamTheme.MUTED, false);
-                context.drawText(textRenderer, Text.literal("LATEST  " + (updateInfo.checked() ? updateInfo.version() : "Checking…")), panelX + 22, 160, AydreamTheme.ACCENT, true);
-                context.drawText(textRenderer, Text.literal(updateMessage), panelX + 22, 184, AydreamTheme.MUTED, false);
+                context.drawText(textRenderer, Text.literal("LATEST  " + (session.updateInfo().checked() ? session.updateInfo().version() : "Checking…")), panelX + 22, 160, AydreamTheme.ACCENT, true);
+                context.drawText(textRenderer, Text.literal(session.updateMessage()), panelX + 22, 184, AydreamTheme.MUTED, false);
             }
             if (category.equals("automation") || category.equals("activity")) {
                 context.drawText(textRenderer, Text.literal("LIVE BOT STATE"), panelX + 22, 145, AydreamTheme.ACCENT, true);
@@ -864,6 +589,22 @@ public class AydreamScreen extends Screen {
 
         context.drawText(textRenderer, Text.literal("/dream"), 22, height - 20, AydreamTheme.DIM, false);
         super.render(context, mouseX, mouseY, delta);
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        switch (category) {
+            case "dashboard", "players", "homes", "automation", "activity" -> session.refreshStatus(false);
+            case "actions" -> session.refreshGithubActions(false);
+            default -> { }
+        }
+    }
+
+    @Override
+    public void removed() {
+        session.dispose();
+        super.removed();
     }
 
     @Override

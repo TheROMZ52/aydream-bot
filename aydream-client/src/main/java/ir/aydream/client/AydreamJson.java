@@ -26,6 +26,20 @@ public final class AydreamJson {
 
     public record InventorySnapshot(List<String> items, String heldItem) {}
 
+    /** Body for POST /api/action. */
+    public static String commandBody(String command) {
+        JsonObject body = new JsonObject();
+        body.addProperty("command", command);
+        return body.toString();
+    }
+
+    /** Body for a GitHub workflow_dispatch request. */
+    public static String dispatchBody(String ref) {
+        JsonObject body = new JsonObject();
+        body.addProperty("ref", ref);
+        return body.toString();
+    }
+
     public static StatusSnapshot parseStatus(String json) {
         JsonObject root = object(json);
         JsonObject position = childObject(root, "position");

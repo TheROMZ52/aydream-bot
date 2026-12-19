@@ -8,26 +8,20 @@ import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.text.Text;
 
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Properties;
 
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.argument;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
 
 public class AydreamClient implements ClientModInitializer {
-    private final HttpClient apiClient = HttpClient.newHttpClient();
-    private final AydreamApiClient api = new AydreamApiClient(apiClient);
-    private String apiBaseUrl = "http://127.0.0.1:31880";
-    private String apiToken = "";
+    private final HttpClient httpClient = HttpClient.newHttpClient();
+    private final AydreamApiClient api = new AydreamApiClient(httpClient);
+    private final AydreamApiService service =
+        new AydreamApiService(httpClient, task -> MinecraftClient.getInstance().execute(task));
 
     @Override
     public void onInitializeClient() {
-        loadConfig();
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> register(dispatcher));
     }
 
@@ -60,55 +54,33 @@ public class AydreamClient implements ClientModInitializer {
     }
 
     private void sendCommand(FabricClientCommandSource source, String command) {
-        loadConfig();
-        if (apiToken.isBlank()) {
+        AydreamConfig config = AydreamConfig.load(MinecraftClient.getInstance().runDirectory.toPath());
+        if (config.apiToken().isBlank()) {
             source.sendFeedback(Text.literal("Aydream API token is not configured. Open /dream and set it in Settings."));
             return;
         }
 
         String botCommand = command.startsWith("!") ? command : "!" + command;
-        String json = "{\"command\":\"" + escapeJson(botCommand) + "\"}";
-
-        try {
-            HttpRequest request = api.buildRequest(apiBaseUrl, apiToken, "/api/action", "POST", json);
-            if (request == null) {
-                source.sendFeedback(Text.literal("Aydream API URL is invalid."));
-                return;
-            }
-
-            apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
-                MinecraftClient client = MinecraftClient.getInstance();
-                client.execute(() -> {
-                    if (response.statusCode() >= 200 && response.statusCode() < 300) {
-                        source.sendFeedback(Text.literal("Aydream: " + botCommand));
-                    } else {
-                        source.sendFeedback(Text.literal("Aydream command failed: HTTP " + response.statusCode()));
-                    }
-                });
-            }).exceptionally(error -> {
-                MinecraftClient client = MinecraftClient.getInstance();
-                client.execute(() -> source.sendFeedback(Text.literal("Aydream API offline.")));
-                return null;
-            });
-        } catch (Exception error) {
+        HttpRequest request = api.buildRequest(
+            config.apiUrl(), config.apiToken(), "/api/action", "POST", AydreamJson.commandBody(botCommand));
+        if (request == null) {
             source.sendFeedback(Text.literal("Aydream API URL is invalid."));
+            return;
         }
+
+        service.send(null, request, result -> {
+            if (result.ok()) {
+                source.sendFeedback(Text.literal("Aydream: " + botCommand));
+            } else if (result.kind() == AydreamApiResult.Kind.OFFLINE) {
+                source.sendFeedback(Text.literal("Aydream API offline."));
+            } else {
+                source.sendFeedback(Text.literal("Aydream command failed: " + result.describe()));
+            }
+        });
     }
 
     private void sendHelp(FabricClientCommandSource source) {
         source.sendFeedback(Text.literal("Use /dream <command> to control AyDream. Example: /dream follow TheROMZ53"));
         source.sendFeedback(Text.literal("Commands: trust, untrust, trusted, deposit, profile, pos, stripmine, patrol, farmgroup, goto, look, wander, eat, inventory, mine, farm, collect, trade, give, kill, skin, dig, place, guard, uptime, report, stats, waypoint, status, login, register, cmd, reconnect, coords, time, lookat, follow, come, scan, block, find, totem, weapon, tool, attack, stop, players, near, health, sethome, home, delhome, equip, armor, drop, hand, jump, sprint, sneak, move, face, distance, where, watch, autopilot, clear, say, sik"));
-    }
-
-    private void loadConfig() {
-        AydreamConfig config = AydreamConfig.load(MinecraftClient.getInstance().runDirectory.toPath());
-        apiBaseUrl = config.apiUrl();
-        apiToken = config.apiToken();
-    }
-
-    private String escapeJson(String value) {
-        return value
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"");
     }
 }
