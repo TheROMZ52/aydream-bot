@@ -405,31 +405,9 @@ public class AydreamScreen extends Screen {
         }
         apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
             if (response.statusCode() != 200) return;
-            String body = response.body();
-            List<String> items = new ArrayList<>();
-            int cursor = 0;
-            while (true) {
-                int n = body.indexOf("\"name\":\"", cursor);
-                if (n < 0) break;
-                n += 9;
-                int e = body.indexOf("\"", n);
-                if (e < 0) break;
-                String name = body.substring(n, e);
-                int countStart = body.indexOf("\"count\":", e);
-                String count = "--";
-                if (countStart >= 0) {
-                    countStart += 8;
-                    int countEnd = countStart;
-                    while (countEnd < body.length() && ",}".indexOf(body.charAt(countEnd)) < 0) countEnd++;
-                    count = body.substring(countStart, countEnd).trim();
-                }
-                items.add(name + " x" + count);
-                cursor = e + 1;
-            }
-            inventoryItems = items;
-            int heldStart = body.indexOf("\"held\":");
-            heldItem = heldStart >= 0 && body.indexOf("\"name\":\"", heldStart) >= 0
-                ? value(body.substring(heldStart), "name") : "empty";
+            AydreamJson.InventorySnapshot snapshot = AydreamJson.parseInventory(response.body());
+            inventoryItems = snapshot.items();
+            heldItem = snapshot.heldItem();
             MinecraftClient.getInstance().execute(() -> {
                 if (MinecraftClient.getInstance().currentScreen == this) init();
             });
@@ -761,48 +739,6 @@ public class AydreamScreen extends Screen {
         });
     }
 
-    private List<String> extractJsonStringArray(String json, String key) {
-        List<String> values = new ArrayList<>();
-        String marker = "\"" + key + "\":[";
-        int start = json.indexOf(marker);
-        if (start < 0) return values;
-        start += marker.length();
-        int end = json.indexOf("]", start);
-        if (end < 0) return values;
-
-        String array = json.substring(start, end);
-        boolean escaped = false;
-        StringBuilder current = null;
-
-        for (int i = 0; i < array.length(); i++) {
-            char ch = array.charAt(i);
-            if (current == null) {
-                if (ch == '"') current = new StringBuilder();
-                continue;
-            }
-            if (escaped) {
-                current.append(switch (ch) {
-                    case '\\' -> '\\';
-                    case '"' -> '"';
-                    case 'n' -> '\n';
-                    case 'r' -> '\r';
-                    case 't' -> '\t';
-                    default -> ch;
-                });
-                escaped = false;
-            } else if (ch == '\\') {
-                escaped = true;
-            } else if (ch == '"') {
-                values.add(current.toString());
-                current = null;
-            } else {
-                current.append(ch);
-            }
-        }
-
-        return values;
-    }
-
     private void forceRefresh() {
         nextRefresh = 0L;
         refreshStatus();
@@ -821,105 +757,32 @@ public class AydreamScreen extends Screen {
                 return;
             }
             String body = response.body();
+            AydreamJson.StatusSnapshot snapshot = AydreamJson.parseStatus(body);
             apiOnline = true;
             settingsMessage = "Connected";
-            List<String> newPlayers = parsePlayers(body);
-            List<String> newHomes = parseHomeNames(body);
-            boolean changed = !newPlayers.equals(nearbyPlayers) || !newHomes.equals(savedHomes);
-            nearbyPlayers = newPlayers;
-            savedHomes = newHomes;
+            boolean changed = !snapshot.players().equals(nearbyPlayers) || !snapshot.homes().equals(savedHomes);
+            nearbyPlayers = snapshot.players();
+            savedHomes = snapshot.homes();
             if (changed && category.equals("dashboard")) {
                 MinecraftClient.getInstance().execute(() -> {
                     if (MinecraftClient.getInstance().currentScreen == this) init();
                 });
             }
-            botHealth = value(body, "health");
-            botFood = value(body, "food");
-            botTask = value(body, "task");
-            botBusy = value(body, "busy");
-            lastActivity = value(body, "lastActivity");
-            String x = value(body, "x");
-            String y = value(body, "y");
-            String z = value(body, "z");
-            if (!x.equals("--") && !y.equals("--") && !z.equals("--")) botPosition = x + " " + y + " " + z;
+            botHealth = snapshot.health();
+            botFood = snapshot.food();
+            botTask = snapshot.task();
+            botBusy = snapshot.busy();
+            lastActivity = snapshot.lastActivity();
+            if (!snapshot.position().equals("--")) botPosition = snapshot.position();
         }).exceptionally(error -> {
             apiOnline = false;
             return null;
         });
     }
 
-    private List<String> parsePlayers(String json) {
-        List<String> result = new ArrayList<>();
-        int start = json.indexOf("\"players\":[");
-        if (start < 0) return result;
-        int end = json.indexOf("],\"homes\"", start);
-        if (end < 0) end = json.length();
-        String section = json.substring(start, end);
-        int cursor = 0;
-        while (cursor < section.length()) {
-            int nameStart = section.indexOf("\"name\":\"", cursor);
-            if (nameStart < 0) break;
-            nameStart += 8;
-            int nameEnd = section.indexOf("\"", nameStart);
-            if (nameEnd < 0) break;
-            String name = section.substring(nameStart, nameEnd);
-            int distanceStart = section.indexOf("\"distance\":", nameEnd);
-            String distance = "--";
-            if (distanceStart >= 0) {
-                distanceStart += 11;
-                int distanceEnd = distanceStart;
-                while (distanceEnd < section.length() && ",}".indexOf(section.charAt(distanceEnd)) < 0) distanceEnd++;
-                distance = section.substring(distanceStart, distanceEnd).trim();
-            }
-            result.add(distance.equals("null") ? name : name + "  " + distance + "m");
-            cursor = nameEnd + 1;
-        }
-        return result;
-    }
-
-    private List<String> parseHomeNames(String json) {
-        List<String> result = new ArrayList<>();
-        int start = json.indexOf("\"homes\":{");
-        if (start < 0) return result;
-        start += 9;
-        int end = json.lastIndexOf("}}");
-        if (end < start) end = json.length();
-        String section = json.substring(start, end);
-        int cursor = 0;
-        while (cursor < section.length()) {
-            int keyStart = section.indexOf("\"", cursor);
-            if (keyStart < 0) break;
-            int keyEnd = section.indexOf("\"", keyStart + 1);
-            if (keyEnd < 0) break;
-            int objectStart = keyEnd + 1;
-            while (objectStart < section.length() && Character.isWhitespace(section.charAt(objectStart))) objectStart++;
-            if (objectStart + 1 < section.length() && section.charAt(objectStart) == ':' && section.charAt(objectStart + 1) == '{') {
-                result.add(section.substring(keyStart + 1, keyEnd));
-            }
-            cursor = keyEnd + 1;
-        }
-        return result;
-    }
-
     private String extractPlayerName(String value) {
         int separator = value.indexOf("  ");
         return separator > 0 ? value.substring(0, separator) : value;
-    }
-
-    private String value(String json, String key) {
-        String pattern = "\"" + key + "\":";
-        int i = json.indexOf(pattern);
-        if (i < 0) return "--";
-        int start = i + pattern.length();
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
-        if (start >= json.length()) return "--";
-        if (json.charAt(start) == '"') {
-            int end = json.indexOf('"', start + 1);
-            return end > start ? json.substring(start + 1, end) : "--";
-        }
-        int end = start;
-        while (end < json.length() && ",}\n".indexOf(json.charAt(end)) < 0) end++;
-        return json.substring(start, end).trim();
     }
 
     @Override
