@@ -58,9 +58,9 @@ public class AydreamScreen extends Screen {
 
     private void buildDashboard() {
         int left = contentLeft() + 16;
-        int available = Math.max(240, width - left - 34);
-        int gap = 10;
-        int buttonW = Math.max(86, (available - gap * 2) / 3);
+        int available = Math.max(96, width - left - 20);
+        int gap = 8;
+        int buttonW = Math.max(38, (available - gap * 2) / 3);
         int top = Math.max(276, Math.min(292, height - 76));
         int[] columns = {left, left + buttonW + gap, left + (buttonW + gap) * 2};
 
