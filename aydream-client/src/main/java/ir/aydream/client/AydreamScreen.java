@@ -395,7 +395,7 @@ public class AydreamScreen extends Screen {
             if (response.statusCode() != 200) return;
             AydreamJson.InventorySnapshot snapshot = AydreamJson.parseInventory(response.body());
             botState.inventoryItems = snapshot.items();
-            botState.heldItem = snapshot.botState.heldItem();
+            botState.heldItem = snapshot.heldItem();
             MinecraftClient.getInstance().execute(() -> {
                 if (MinecraftClient.getInstance().currentScreen == this) init();
             });
@@ -746,7 +746,7 @@ public class AydreamScreen extends Screen {
             botState.botFood = snapshot.food();
             botState.botTask = snapshot.task();
             botState.botBusy = snapshot.busy();
-            botState.lastActivity = snapshot.botState.lastActivity();
+            botState.lastActivity = snapshot.lastActivity();
             if (!snapshot.position().equals("--")) botState.botPosition = snapshot.position();
         }).exceptionally(error -> {
             botState.apiOnline = false;
