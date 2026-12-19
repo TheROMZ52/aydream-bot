@@ -628,25 +628,12 @@ public class AydreamScreen extends Screen {
     }
 
     private String jsonValue(String json, String key) {
-        String marker = "\"" + key + "\":";
-        int i = json.indexOf(marker);
-        if (i < 0) return "";
-        int start = i + marker.length();
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
-        if (start >= json.length() || json.charAt(start) != '"') return "";
-        int end = json.indexOf('"', start + 1);
-        return end > start ? json.substring(start + 1, end) : "";
+        String value = AydreamJson.value(json, key);
+        return "--".equals(value) ? "" : value;
     }
 
     private String jsonNumber(String json, String key) {
-        String marker = "\"" + key + "\":";
-        int i = json.indexOf(marker);
-        if (i < 0) return "";
-        int start = i + marker.length();
-        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
-        int end = start;
-        while (end < json.length() && Character.isDigit(json.charAt(end))) end++;
-        return json.substring(start, end);
+        return AydreamJson.number(json, key);
     }
 
     private long parseLong(String value) {
@@ -716,7 +703,7 @@ public class AydreamScreen extends Screen {
         actionMessage = "Running: " + command;
         apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
-                List<String> messages = extractJsonStringArray(response.body(), "messages");
+                List<String> messages = AydreamJson.stringArray(response.body(), "messages");
                 actionResponses = messages;
                 actionMessage = "Done: " + command;
                 if (!messages.isEmpty()) {
