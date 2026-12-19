@@ -367,7 +367,7 @@ public class AydreamScreen extends Screen {
 
     private void buildActivity() {
         int left = contentLeft() + 15;
-        int top = 132;
+        int top = 190;
         addButton(left, top, 185, 28, "Refresh", this::forceRefresh);
         addButton(left + 195, top, 185, 28, "Stop", () -> apiAction("!stop"));
         addButton(left + 390, top, 185, 28, "Clear", () -> apiAction("!clear"));
