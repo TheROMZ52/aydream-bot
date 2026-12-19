@@ -778,11 +778,7 @@ public class AydreamScreen extends Screen {
     }
 
     private void addButton(int x, int y, int w, int h, String label, Runnable action) {
-        addDrawableChild(
-            ButtonWidget.builder(Text.literal(label), b -> action.run())
-                .dimensions(x, y, w, h)
-                .build()
-        );
+        addDrawableChild(new AydreamButton(x, y, w, h, label, action));
     }
 
     private void apiAction(String command) {
