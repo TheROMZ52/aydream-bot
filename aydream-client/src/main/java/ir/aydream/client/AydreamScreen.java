@@ -628,12 +628,11 @@ public class AydreamScreen extends Screen {
     }
 
     private String jsonValue(String json, String key) {
-        String value = AydreamJson.value(json, key);
-        return "--".equals(value) ? "" : value;
+        return AydreamJson.firstArrayObjectValue(json, "workflow_runs", key);
     }
 
     private String jsonNumber(String json, String key) {
-        return AydreamJson.number(json, key);
+        return AydreamJson.firstArrayObjectNumber(json, "workflow_runs", key);
     }
 
     private long parseLong(String value) {
