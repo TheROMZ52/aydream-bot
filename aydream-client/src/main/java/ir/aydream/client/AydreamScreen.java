@@ -49,7 +49,11 @@ public class AydreamScreen extends Screen {
         } else {
             buildCategory();
         }
-        addButton(Math.max(contentLeft() + 8, width - 82), 27, Math.min(68, Math.max(48, width - contentLeft() - 20)), 24, "Close", this::close);
+        if (contentWidth() < 300) {
+            addButton(Math.max(contentLeft() + 8, width - 58), 16, 44, 20, "X", this::close);
+        } else {
+            addButton(Math.max(contentLeft() + 8, width - 82), 27, 68, 24, "Close", this::close);
+        }
     }
 
     private void buildDashboard() {
@@ -183,43 +187,43 @@ public class AydreamScreen extends Screen {
     private void buildPlayers() {
         int left = contentLeft() + 15;
         int top = 132;
+        int available = Math.max(120, contentWidth() - 30);
+        int gap = 10;
+        int cols = AydreamLayout.columns(available, 205, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+        int rowHeight = 62;
+        int rowsPerPage = Math.max(1, (height - top - 48) / rowHeight);
+        int perPage = rowsPerPage * cols;
 
         if (botState.nearbyPlayers.isEmpty()) {
             contextText = botState.apiOnline ? "No players detected." : "Bot API is offline.";
             return;
         }
 
-        if (page * 6 >= botState.nearbyPlayers.size()) page = 0;
-        int start = page * 6;
-        int end = Math.min(start + 6, botState.nearbyPlayers.size());
+        if (page * perPage >= botState.nearbyPlayers.size()) page = 0;
+        int start = page * perPage;
+        int end = Math.min(start + perPage, botState.nearbyPlayers.size());
 
         for (int i = start; i < end; i++) {
             String display = botState.nearbyPlayers.get(i);
             String player = extractPlayerName(display);
             int index = i - start;
-            int col = index % 2;
-            int row = index / 2;
-            int x = left + col * 215;
-            int y = top + row * 64;
+            int col = index % cols;
+            int row = index / cols;
+            int x = left + col * (cellW + gap);
+            int y = top + row * rowHeight;
+            int actionGap = 4;
+            int actionW = Math.max(36, (cellW - actionGap * 2) / 3);
 
-            addButton(x, y, 200, 28, player, () -> openPlayer(player));
-            addButton(x, y + 32, 62, 24, "Follow", () -> apiAction("!follow " + player));
-            addButton(x + 68, y + 32, 62, 24, "Come", () -> apiAction("!come " + player));
-            addButton(x + 136, y + 32, 64, 24, "Attack", () -> apiAction("!attack " + player));
+            addButton(x, y, cellW, 26, player, () -> openPlayer(player));
+            addButton(x, y + 30, actionW, 24, "Follow", () -> apiAction("!follow " + player));
+            addButton(x + actionW + actionGap, y + 30, actionW, 24, "Come", () -> apiAction("!come " + player));
+            addButton(x + (actionW + actionGap) * 2, y + 30, Math.max(36, cellW - (actionW + actionGap) * 2), 24, "Attack", () -> apiAction("!attack " + player));
         }
 
-        if (start > 0) {
-            addButton(left, top + 200, 80, 24, "<", () -> {
-                page--;
-                init();
-            });
-        }
-        if (end < botState.nearbyPlayers.size()) {
-            addButton(left + 90, top + 200, 80, 24, ">", () -> {
-                page++;
-                init();
-            });
-        }
+        int navY = Math.min(height - 30, top + rowsPerPage * rowHeight + 2);
+        if (start > 0) addButton(left, navY, 64, 22, "<", () -> { page--; init(); });
+        if (end < botState.nearbyPlayers.size()) addButton(left + 72, navY, 64, 22, ">", () -> { page++; init(); });
     }
 
     private void openPlayer(String player) {
@@ -475,16 +479,17 @@ public class AydreamScreen extends Screen {
             ? "PLAYER / " + category.substring(7).toUpperCase()
             : category.equals("dashboard") ? "Overview" : category.equals("actions") ? "GitHub Actions" : category.substring(0, 1).toUpperCase() + category.substring(1);
         String heading = "AYDREAM / " + pageTitle.toUpperCase();
-        if (textRenderer.getWidth(heading) > Math.max(80, panelW - 170)) heading = "AYDREAM / " + pageTitle.toUpperCase();
+        if (panelW < 300 && textRenderer.getWidth(heading) > panelW - 28) heading = "AYDREAM";
         context.drawText(textRenderer, Text.literal(heading), panelX + 12, 20, AydreamTheme.WHITE, true);
         if (panelW >= 330) {
             context.drawText(textRenderer, Text.literal("Minecraft 1.21.8 • Local API"), panelX + 12, 39, AydreamTheme.MUTED, false);
         }
 
         int statusColor = botState.apiOnline ? AydreamTheme.GREEN : AydreamTheme.RED;
-        int statusX = Math.max(panelX + 12, width - 158);
-        context.fill(statusX, 28, statusX + 10, 39, statusColor);
-        context.drawText(textRenderer, Text.literal(botState.apiOnline ? "ONLINE" : "OFFLINE"), statusX + 15, 29, statusColor, true);
+        int statusX = panelW < 300 ? panelX + 12 : Math.max(panelX + 12, width - 158);
+        int statusY = panelW < 300 ? 43 : 28;
+        context.fill(statusX, statusY, statusX + 10, statusY + 11, statusColor);
+        context.drawText(textRenderer, Text.literal(botState.apiOnline ? "ONLINE" : "OFFLINE"), statusX + 15, statusY + 1, statusColor, true);
 
         if (category.equals("dashboard")) {
             context.drawText(textRenderer, Text.literal("Your bot at a glance"), panelX + 22, 91, AydreamTheme.WHITE, true);
