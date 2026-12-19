@@ -34,6 +34,7 @@ public class AydreamScreen extends Screen {
     private net.minecraft.client.gui.widget.TextFieldWidget tokenField;
     private volatile String settingsMessage = "";
     private final HttpClient apiClient = HttpClient.newHttpClient();
+    private final AydreamApiClient aydreamApi = new AydreamApiClient(apiClient);
     private volatile boolean apiOnline = false;
     private volatile String botTask = "offline";
     private volatile String botHealth = "--";
@@ -700,25 +701,9 @@ public class AydreamScreen extends Screen {
     }
 
     private HttpRequest buildRequest(String path, String method, String body) {
-        try {
-            HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(apiBaseUrl + path));
-            if (apiToken.isBlank()) {
-                apiOnline = false;
-                return null;
-            }
-            builder.header("Authorization", "Bearer " + apiToken);
-            if ("POST".equals(method)) {
-                builder.header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body));
-            } else {
-                builder.GET();
-            }
-            return builder.build();
-        } catch (Exception error) {
-            apiOnline = false;
-            return null;
-        }
+        HttpRequest request = aydreamApi.buildRequest(apiBaseUrl, apiToken, path, method, body);
+        if (request == null) apiOnline = false;
+        return request;
     }
 
     private void loadConfig() {
