@@ -21,6 +21,7 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.lit
 
 public class AydreamClient implements ClientModInitializer {
     private final HttpClient apiClient = HttpClient.newHttpClient();
+    private final AydreamApiClient api = new AydreamApiClient(apiClient);
     private String apiBaseUrl = "http://127.0.0.1:31880";
     private String apiToken = "";
 
@@ -69,12 +70,11 @@ public class AydreamClient implements ClientModInitializer {
         String json = "{\"command\":\"" + escapeJson(botCommand) + "\"}";
 
         try {
-            HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(apiBaseUrl + "/api/action"))
-                .header("Authorization", "Bearer " + apiToken)
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json))
-                .build();
+            HttpRequest request = api.buildRequest(apiBaseUrl, apiToken, "/api/action", "POST", json);
+            if (request == null) {
+                source.sendFeedback(Text.literal("Aydream API URL is invalid."));
+                return;
+            }
 
             apiClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenAccept(response -> {
                 MinecraftClient client = MinecraftClient.getInstance();
@@ -101,29 +101,9 @@ public class AydreamClient implements ClientModInitializer {
     }
 
     private void loadConfig() {
-        try {
-            Path path = MinecraftClient.getInstance().runDirectory.toPath()
-                .resolve("config")
-                .resolve("aydream-client.properties");
-            if (!Files.exists(path)) return;
-
-            Properties properties = new Properties();
-            try (var input = Files.newInputStream(path)) {
-                properties.load(input);
-            }
-
-            String configuredUrl = properties.getProperty("api.url", "http://127.0.0.1:31880").trim();
-            if (!configuredUrl.isEmpty()) {
-                apiBaseUrl = configuredUrl.endsWith("/")
-                    ? configuredUrl.substring(0, configuredUrl.length() - 1)
-                    : configuredUrl;
-            }
-
-            apiToken = properties.getProperty("api.token", "").trim();
-        } catch (Exception ignored) {
-            apiBaseUrl = "http://127.0.0.1:31880";
-            apiToken = "";
-        }
+        AydreamConfig config = AydreamConfig.load(MinecraftClient.getInstance().runDirectory.toPath());
+        apiBaseUrl = config.apiUrl();
+        apiToken = config.apiToken();
     }
 
     private String escapeJson(String value) {
