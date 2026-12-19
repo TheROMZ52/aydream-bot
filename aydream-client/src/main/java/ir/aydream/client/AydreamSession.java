@@ -8,7 +8,6 @@ import java.net.http.HttpRequest;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -33,7 +32,6 @@ public final class AydreamSession {
     private final AydreamApiService service;
     private final AydreamBotState botState = new AydreamBotState();
     private final AydreamActionsState actions = new AydreamActionsState();
-    private final AtomicLong updateTicket = new AtomicLong();
 
     private volatile AydreamConfig config;
     private volatile String settingsMessage = "";
@@ -67,7 +65,6 @@ public final class AydreamSession {
     /** Called when the screen closes: late responses must no longer touch anything. */
     public void dispose() {
         disposed = true;
-        updateTicket.incrementAndGet();
         service.invalidateAll();
     }
 
@@ -99,7 +96,6 @@ public final class AydreamSession {
         nextActionsRefresh = 0L;
         actions.dispatching = false;
         actions.running = false;
-        updateTicket.incrementAndGet();
         downloading = false;
     }
 
@@ -322,12 +318,12 @@ public final class AydreamSession {
         long now = System.currentTimeMillis();
         if (!force && now < nextUpdateCheck) return;
         nextUpdateCheck = now + UPDATE_INTERVAL_MS;
-        long ticket = updateTicket.incrementAndGet();
-        AydreamUpdater.check(http, info -> mainThread.execute(() -> {
-            if (disposed || ticket != updateTicket.get()) return;
-            updateInfo = info;
+        service.send("update", AydreamUpdater.releaseRequest(), result -> {
+            updateInfo = result.ok() && result.status() == 200
+                ? AydreamUpdater.parseRelease(result.body())
+                : AydreamUpdater.UpdateInfo.none();
             notifyChange(Scope.UPDATE);
-        }));
+        });
     }
 
     public void downloadUpdate() {

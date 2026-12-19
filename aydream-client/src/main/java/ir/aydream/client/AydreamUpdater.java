@@ -8,7 +8,15 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.security.MessageDigest;
 import java.util.function.Consumer;
 
@@ -37,26 +45,55 @@ public final class AydreamUpdater {
         }
     }
 
-    public static void check(HttpClient client, Consumer<UpdateInfo> callback) {
-        Thread.startVirtualThread(() -> {
-            try {
-                HttpRequest request = HttpRequest.newBuilder(URI.create(RELEASE_URL))
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "AydreamClient")
-                    .GET()
-                    .build();
-                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() != 200) throw new IllegalStateException("Release check failed");
-                String body = response.body();
-                String version = extractReleaseVersion(body);
-                String url = extractAssetField(body, "browser_download_url");
-                if (url.isBlank()) url = "https://github.com/TheROMZ52/aydream-bot/releases/download/latest/" + ASSET_NAME;
-                String digest = extractAssetField(body, "digest");
-                callback.accept(new UpdateInfo(version, url, digest, true));
-            } catch (Exception error) {
-                callback.accept(new UpdateInfo("", "", "", false));
+    /** Request for the latest release; sent through AydreamApiService. */
+    public static HttpRequest releaseRequest() {
+        return HttpRequest.newBuilder(URI.create(RELEASE_URL))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "AydreamClient")
+            .timeout(Duration.ofSeconds(10))
+            .GET()
+            .build();
+    }
+
+    /** Decodes a GitHub "latest release" response; never throws. */
+    public static UpdateInfo parseRelease(String body) {
+        try {
+            JsonElement parsed = JsonParser.parseString(body == null ? "" : body);
+            if (!parsed.isJsonObject()) return UpdateInfo.none();
+            JsonObject root = parsed.getAsJsonObject();
+
+            String version = "";
+            String notes = text(root, "body");
+            Matcher matcher = Pattern.compile("version=(\\S+)").matcher(notes);
+            if (matcher.find()) version = matcher.group(1);
+            if (version.isBlank()) {
+                String tag = text(root, "tag_name");
+                version = tag.startsWith("v") ? tag.substring(1) : tag;
             }
-        });
+
+            String url = "";
+            String digest = "";
+            JsonElement assets = root.get("assets");
+            if (assets != null && assets.isJsonArray()) {
+                for (JsonElement element : (JsonArray) assets) {
+                    if (!element.isJsonObject()) continue;
+                    JsonObject asset = element.getAsJsonObject();
+                    if (!ASSET_NAME.equals(text(asset, "name"))) continue;
+                    url = text(asset, "browser_download_url");
+                    digest = text(asset, "digest");
+                    break;
+                }
+            }
+            if (url.isBlank()) url = "https://github.com/TheROMZ52/aydream-bot/releases/download/latest/" + ASSET_NAME;
+            return new UpdateInfo(version, url, digest, !version.isBlank());
+        } catch (RuntimeException error) {
+            return UpdateInfo.none();
+        }
+    }
+
+    private static String text(JsonObject object, String key) {
+        JsonElement element = object.get(key);
+        return element != null && element.isJsonPrimitive() ? element.getAsString() : "";
     }
 
     public static void download(HttpClient client, UpdateInfo info, Consumer<String> callback) {
@@ -72,17 +109,20 @@ public final class AydreamUpdater {
                 Path target = updateDir.resolve(ASSET_NAME);
                 HttpRequest request = HttpRequest.newBuilder(URI.create(info.url()))
                     .header("User-Agent", "AydreamClient")
+                    .timeout(Duration.ofSeconds(60))
                     .GET()
                     .build();
+                Path partial = updateDir.resolve(ASSET_NAME + ".part");
                 HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 if (response.statusCode() != 200) throw new IllegalStateException("Download failed");
-                try (InputStream input = response.body(); OutputStream output = Files.newOutputStream(target)) {
+                try (InputStream input = response.body(); OutputStream output = Files.newOutputStream(partial)) {
                     input.transferTo(output);
                 }
-                if (!info.digest().isBlank() && !info.digest().equalsIgnoreCase("sha256:" + sha256(target))) {
-                    Files.deleteIfExists(target);
+                if (!info.digest().isBlank() && !info.digest().equalsIgnoreCase("sha256:" + sha256(partial))) {
+                    Files.deleteIfExists(partial);
                     throw new IllegalStateException("Checksum mismatch");
                 }
+                Files.move(partial, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 callback.accept("Update downloaded");
             } catch (Exception error) {
                 callback.accept("Update failed: " + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
@@ -126,38 +166,6 @@ public final class AydreamUpdater {
                 .findFirst()
                 .orElse(fixed);
         }
-    }
-
-    private static String extractReleaseVersion(String body) {
-        int index = body.indexOf("\"version=");
-        if (index >= 0) {
-            int start = index + 9;
-            int end = body.indexOf("\"", start);
-            if (end > start) return body.substring(start, end);
-        }
-        String tag = extractField(body, "tag_name");
-        return tag.startsWith("v") ? tag.substring(1) : tag;
-    }
-
-    private static String extractAssetField(String body, String field) {
-        int asset = body.indexOf(ASSET_NAME);
-        if (asset < 0) return "";
-        int objectStart = body.lastIndexOf("{", asset);
-        if (objectStart < 0) objectStart = 0;
-        return extractField(body.substring(objectStart), field);
-    }
-
-    private static String extractField(String body, String field) {
-        String marker = "\"" + field + "\":\"";
-        int index = body.indexOf(marker);
-        if (index < 0) {
-            marker = "\"" + field + "\": \"";
-            index = body.indexOf(marker);
-        }
-        if (index < 0) return "";
-        int start = index + marker.length();
-        int end = body.indexOf("\"", start);
-        return end > start ? body.substring(start, end) : "";
     }
 
     private static int compare(String left, String right) {
