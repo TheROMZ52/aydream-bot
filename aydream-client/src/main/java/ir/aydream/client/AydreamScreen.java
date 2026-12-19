@@ -49,7 +49,7 @@ public class AydreamScreen extends Screen {
         } else {
             buildCategory();
         }
-        addButton(Math.max(8, width - 82), 27, 68, 24, "Close", this::close);
+        addButton(Math.max(contentLeft() + 8, width - 82), 27, Math.min(68, Math.max(48, width - contentLeft() - 20)), 24, "Close", this::close);
     }
 
     private void buildDashboard() {
@@ -57,33 +57,26 @@ public class AydreamScreen extends Screen {
         int available = Math.max(240, width - left - 34);
         int gap = 10;
         int buttonW = Math.max(86, (available - gap * 2) / 3);
-        int top = 252;
+        int top = Math.max(276, Math.min(292, height - 76));
         int[] columns = {left, left + buttonW + gap, left + (buttonW + gap) * 2};
 
-        addButton(columns[0], top, buttonW, 28, "Movement", () -> open("movement"));
-        addButton(columns[1], top, buttonW, 28, "Combat", () -> open("combat"));
-        addButton(columns[2], top, buttonW, 28, "Homes", () -> open("homes"));
-        addButton(columns[0], top + 36, buttonW, 28, "Automation", () -> open("automation"));
-        addButton(columns[1], top + 36, buttonW, 28, "Inventory", () -> open("inventory"));
-        addButton(columns[2], top + 36, buttonW, 28, "Players", () -> open("players"));
-        addButton(columns[0], top + 82, buttonW, 28, "Quick Follow", () -> {
-            if (!botState.nearbyPlayers.isEmpty()) apiAction("!follow " + extractPlayerName(botState.nearbyPlayers.get(0)));
-        });
-        addButton(columns[1], top + 82, buttonW, 28, "Stop Everything", () -> apiAction("!stop"));
-        addButton(columns[2], top + 82, buttonW, 28, "Refresh", this::forceRefresh);
-        addButton(columns[0], top + 118, buttonW, 28, "Settings", () -> open("settings"));
-        addButton(columns[1], top + 118, buttonW, 28, session.updateInfo().available() ? "Update Ready" : "Updates", this::openUpdates);
-        addButton(columns[2], top + 118, buttonW, 28, "Activity", () -> open("activity"));
+        addButton(columns[0], top, buttonW, 26, "Movement", () -> open("movement"));
+        addButton(columns[1], top, buttonW, 26, "Combat", () -> open("combat"));
+        addButton(columns[2], top, buttonW, 26, "Homes", () -> open("homes"));
+        addButton(columns[0], top + 32, buttonW, 26, "Automation", () -> open("automation"));
+        addButton(columns[1], top + 32, buttonW, 26, "Inventory", () -> open("inventory"));
+        addButton(columns[2], top + 32, buttonW, 26, "Players", () -> open("players"));
     }
 
     private void buildSidebar() {
         int x = 20;
         int y = 76;
-        int spacing = 23;
-        int buttonWidth = Math.max(94, sidebarWidth() - 28);
+        int spacing = sidebarSpacing();
+        int buttonHeight = Math.min(20, spacing - 3);
+        int buttonWidth = Math.max(58, sidebarWidth() - 28);
         for (int i = 0; i < SIDEBAR_LABELS.length; i++) {
             String value = SIDEBAR_VALUES[i];
-            addButton(x, y + i * spacing, buttonWidth, 20, SIDEBAR_LABELS[i], () -> open(value));
+            addButton(x, y + i * spacing, buttonWidth, buttonHeight, sidebarLabel(i), () -> open(value));
         }
     }
 
@@ -92,12 +85,17 @@ public class AydreamScreen extends Screen {
     }
 
     private int sidebarSpacing() {
-        int available = Math.max(280, height - 120);
-        return Math.max(29, Math.min(38, available / SIDEBAR_LABELS.length));
+        int available = Math.max(220, height - 112);
+        return Math.max(19, Math.min(23, available / SIDEBAR_LABELS.length));
+    }
+
+    private String sidebarLabel(int index) {
+        if (width >= 720) return SIDEBAR_LABELS[index];
+        return new String[]{"Dash", "Players", "Move", "Combat", "Homes", "Auto", "Logs", "Items", "Info", "Actions", "Config"}[index];
     }
 
     private int sidebarWidth() {
-        return Math.max(112, Math.min(148, width / 4));
+        return Math.max(88, Math.min(148, width / 4));
     }
 
     private int contentLeft() {
@@ -297,23 +295,32 @@ public class AydreamScreen extends Screen {
 
     private void buildInventory() {
         int left = contentLeft() + 15;
-        int top = 170;
+        int top = 150;
+        int available = Math.max(120, contentWidth() - 30);
+        int gap = 8;
+        int cols = AydreamLayout.columns(available, 112, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
 
-        addButton(left, top, 190, 28, "Refresh Inventory", session::refreshInventory);
-        addButton(left + 200, top, 190, 28, "Equip Armor", () -> apiAction("!armor"));
-        addButton(left + 400, top, 190, 28, "Best Tool", () -> apiAction("!tool"));
+        addButton(left, top, cellW, 26, "Refresh", session::refreshInventory);
+        if (cols > 1) addButton(left + cellW + gap, top, cellW, 26, "Equip Armor", () -> apiAction("!armor"));
+        else addButton(left, top + 32, cellW, 26, "Equip Armor", () -> apiAction("!armor"));
+        if (cols > 2) addButton(left + (cellW + gap) * 2, top, cellW, 26, "Best Tool", () -> apiAction("!tool"));
+        else addButton(left, top + 64, cellW, 26, "Best Tool", () -> apiAction("!tool"));
 
         contextText = "Held: " + botState.heldItem;
-        int start = page * 12;
-        int end = Math.min(start + 12, botState.inventoryItems.size());
+        int gridTop = top + (cols > 2 ? 38 : 96);
+        int perPage = Math.max(1, cols * Math.max(1, (height - gridTop - 48) / 32));
+        int start = page * perPage;
+        int end = Math.min(start + perPage, botState.inventoryItems.size());
         for (int i = start; i < end; i++) {
             int index = i - start;
-            int col = index % 3;
-            int row = index / 3;
-            addButton(left + col * 200, top + 45 + row * 34, 190, 28, botState.inventoryItems.get(i), () -> {});
+            int col = index % cols;
+            int row = index / cols;
+            addButton(left + col * (cellW + gap), gridTop + row * 32, cellW, 26, botState.inventoryItems.get(i), () -> {});
         }
-        if (start > 0) addButton(left, top + 190, 80, 24, "<", () -> { page--; init(); });
-        if (end < botState.inventoryItems.size()) addButton(left + 90, top + 190, 80, 24, ">", () -> { page++; init(); });
+        int navY = Math.min(height - 34, gridTop + ((end - start + cols - 1) / cols) * 32 + 4);
+        if (start > 0) addButton(left, navY, 64, 22, "<", () -> { page--; init(); });
+        if (end < botState.inventoryItems.size()) addButton(left + 72, navY, 64, 22, ">", () -> { page++; init(); });
     }
 
     private void openUpdates() {
@@ -325,15 +332,15 @@ public class AydreamScreen extends Screen {
     }
 
     private void buildUpdates() {
-        int left = contentLeft() + 35;
         int top = 132;
         contextText = "Automatic update check uses the Aydream GitHub release.";
         if (session.updateInfo().available()) {
-            addButton(left, top + 70, 180, 30, "Download Update", session::downloadUpdate);
-            addButton(left + 190, top + 70, 180, 30, "Restart & Update", session::restartAndUpdate);
-            addButton(left + 380, top + 70, 120, 30, "Later", () -> open("dashboard"));
+            addGrid(top + 70, 120, 30, 8,
+                cell("Download Update", session::downloadUpdate),
+                cell("Restart & Update", session::restartAndUpdate),
+                cell("Later", () -> open("dashboard")));
         } else {
-            addButton(left, top + 70, 180, 30, "Check Again", this::openUpdates);
+            addGrid(top + 70, 140, 30, 8, cell("Check Again", this::openUpdates));
         }
     }
 
@@ -440,7 +447,7 @@ public class AydreamScreen extends Screen {
 
         int sideW = sidebarWidth();
         int panelX = sideW + 12;
-        int panelW = Math.max(180, width - panelX - 12);
+        int panelW = Math.max(140, width - panelX - 12);
         int panelY = 76;
         int panelH = Math.max(120, height - panelY - 12);
 
@@ -457,7 +464,7 @@ public class AydreamScreen extends Screen {
         String activeValue = category.startsWith("player:") ? "players" : category;
         for (int i = 0; i < SIDEBAR_VALUES.length; i++) {
             if (SIDEBAR_VALUES[i].equals(activeValue)) {
-                int y = 72 + i * 23;
+                int y = 72 + i * sidebarSpacing();
                 context.fill(18, y, sideW + 5, y + 22, AydreamTheme.ACCENT_SOFT);
                 context.fill(18, y, 21, y + 22, AydreamTheme.ACCENT);
                 break;
@@ -467,21 +474,28 @@ public class AydreamScreen extends Screen {
         String pageTitle = category.startsWith("player:")
             ? "PLAYER / " + category.substring(7).toUpperCase()
             : category.equals("dashboard") ? "Overview" : category.equals("actions") ? "GitHub Actions" : category.substring(0, 1).toUpperCase() + category.substring(1);
-        context.drawText(textRenderer, Text.literal("AYDREAM  /  " + pageTitle.toUpperCase()), panelX + 20, 25, AydreamTheme.WHITE, true);
-        context.drawText(textRenderer, Text.literal("Minecraft 1.21.8  •  Local companion interface"), panelX + 20, 41, AydreamTheme.MUTED, false);
+        String heading = "AYDREAM / " + pageTitle.toUpperCase();
+        if (textRenderer.getWidth(heading) > Math.max(80, panelW - 170)) heading = "AYDREAM / " + pageTitle.toUpperCase();
+        context.drawText(textRenderer, Text.literal(heading), panelX + 12, 20, AydreamTheme.WHITE, true);
+        if (panelW >= 330) {
+            context.drawText(textRenderer, Text.literal("Minecraft 1.21.8 • Local API"), panelX + 12, 39, AydreamTheme.MUTED, false);
+        }
 
         int statusColor = botState.apiOnline ? AydreamTheme.GREEN : AydreamTheme.RED;
-        context.fill(width - 158, 28, width - 145, 41, statusColor);
-        context.drawText(textRenderer, Text.literal(botState.apiOnline ? "CONNECTED" : "DISCONNECTED"), width - 137, 30, statusColor, true);
+        int statusX = Math.max(panelX + 12, width - 158);
+        context.fill(statusX, 28, statusX + 10, 39, statusColor);
+        context.drawText(textRenderer, Text.literal(botState.apiOnline ? "ONLINE" : "OFFLINE"), statusX + 15, 29, statusColor, true);
 
         if (category.equals("dashboard")) {
             context.drawText(textRenderer, Text.literal("Your bot at a glance"), panelX + 22, 91, AydreamTheme.WHITE, true);
             context.drawText(textRenderer, Text.literal("Live status from your local Aydream API"), panelX + 22, 106, AydreamTheme.MUTED, false);
 
+            int innerX = panelX + 14;
+            int innerW = Math.max(112, panelW - 28);
             int cardY = 126;
-            int gap = 10;
-            int cardW = Math.max(64, (panelW - 54) / 3);
-            int x1 = panelX + 20;
+            int gap = innerW < 360 ? 5 : 8;
+            int cardW = Math.max(34, (innerW - gap * 2) / 3);
+            int x1 = innerX;
             int x2 = x1 + cardW + gap;
             int x3 = x2 + cardW + gap;
             AydreamUi.card(context, x1, cardY, cardW, 48, "HEALTH", botState.botHealth, AydreamTheme.GREEN);
@@ -499,12 +513,12 @@ public class AydreamScreen extends Screen {
             if (botState.nearbyPlayers.isEmpty()) {
                 context.drawText(textRenderer, Text.literal(botState.apiOnline ? "No players nearby" : "Waiting for API connection"), x1 + 4, lineY, AydreamTheme.DIM, false);
             }
-            int rightX = panelX + panelW / 2;
+            int rightX = panelX + Math.max(90, panelW / 2);
             context.drawText(textRenderer, Text.literal("SAVED HOMES  " + botState.savedHomes.size()), rightX, 218, AydreamTheme.WHITE, true);
             for (int i = 0; i < Math.min(3, botState.savedHomes.size()); i++) {
                 context.drawText(textRenderer, Text.literal("• " + botState.savedHomes.get(i)), rightX + 2, 235 + i * 13, AydreamTheme.MUTED, false);
             }
-            context.drawText(textRenderer, Text.literal("QUICK CONTROLS"), panelX + 22, 168, AydreamTheme.ACCENT, true);
+            context.drawText(textRenderer, Text.literal("QUICK CONTROLS"), innerX + 2, 270, AydreamTheme.ACCENT, true);
             if (!botState.actionMessage.isEmpty()) {
                 context.drawText(textRenderer, Text.literal(botState.actionMessage), panelX + 22, panelY + panelH - 16, AydreamTheme.ACCENT, false);
             }
@@ -537,7 +551,7 @@ public class AydreamScreen extends Screen {
             }
         }
 
-        context.drawText(textRenderer, Text.literal("/dream"), 22, height - 20, AydreamTheme.DIM, false);
+        context.drawText(textRenderer, Text.literal("/dream"), 22, height - 14, AydreamTheme.DIM, false);
         super.render(context, mouseX, mouseY, delta);
     }
 
