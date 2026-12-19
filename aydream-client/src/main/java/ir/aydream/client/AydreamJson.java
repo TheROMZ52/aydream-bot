@@ -96,6 +96,26 @@ public final class AydreamJson {
         return values;
     }
 
+    public static String firstArrayObjectValue(String json, String arrayKey, String key) {
+        JsonArray array = array(object(json), arrayKey);
+        if (array.size() == 0 || !array.get(0).isJsonObject()) return "";
+        String value = primitive(array.get(0).getAsJsonObject(), key);
+        return "--".equals(value) ? "" : value;
+    }
+
+    public static String firstArrayObjectNumber(String json, String arrayKey, String key) {
+        JsonArray array = array(object(json), arrayKey);
+        if (array.size() == 0 || !array.get(0).isJsonObject()) return "";
+        JsonElement element = array.get(0).getAsJsonObject().get(key);
+        return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()
+            ? element.getAsString() : "";
+    }
+
+    private static JsonArray array(JsonObject object, String key) {
+        JsonElement element = object.get(key);
+        return element != null && element.isJsonArray() ? element.getAsJsonArray() : new JsonArray();
+    }
+
     public static String value(String json, String key) {
         return primitive(object(json), key);
     }
