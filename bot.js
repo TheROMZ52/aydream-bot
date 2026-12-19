@@ -14,6 +14,7 @@ const crypto = require("crypto");
 const { createSetupInput } = require("./lib/setup-input");
 const { createApiSecurity } = require("./lib/api-security");
 const { createNavigator } = require("./lib/navigation");
+const { createAuthFlow, normalizeCommand } = require("./lib/auth-flow");
 const {
     createAdvancedSystems,
     threatPriority
@@ -77,6 +78,7 @@ let VERSION = "1.21.8";
 
 let CONTROLLER = "TheROMZ53";
 let PASSWORD = "";
+let REDIRECT_COMMAND = "";
 
 let TRUSTED_PLAYERS = new Set();
 
@@ -130,7 +132,8 @@ function loadProfiles() {
                         username: profile.username,
                         version: profile.version,
                         controller: profile.controller,
-                        password: typeof profile.password === "string" ? profile.password : ""
+                        password: typeof profile.password === "string" ? profile.password : "",
+                        redirectCommand: typeof profile.redirectCommand === "string" ? profile.redirectCommand : ""
                     });
                 }
             }
@@ -158,7 +161,8 @@ function saveCurrentProfile(name) {
         username: USERNAME,
         version: VERSION,
         controller: CONTROLLER,
-        password: PASSWORD
+        password: PASSWORD,
+        redirectCommand: REDIRECT_COMMAND
     });
 
     saveProfiles();
@@ -178,6 +182,7 @@ function switchToProfile(name, notify) {
     VERSION = profile.version;
     CONTROLLER = profile.controller;
     PASSWORD = profile.password || "";
+    REDIRECT_COMMAND = profile.redirectCommand || "";
 
     clearAllTasks();
     manualReconnect(notify);
@@ -276,6 +281,17 @@ function askQuestion(rl, question, defaultValue, inputLines, inputIndex) {
     });
 }
 
+function saveRedirectCommand() {
+    try {
+        let saved = {};
+        try { saved = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")); } catch { saved = {}; }
+        saved.redirectCommand = REDIRECT_COMMAND;
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify(saved, null, 2));
+    } catch (error) {
+        log("[ERROR] Could not save redirect command:", error.message);
+    }
+}
+
 async function runSetupPanel() {
 
     let saved = {};
@@ -326,6 +342,11 @@ async function runSetupPanel() {
         saved.password || ""
     );
 
+    const redirectCommand = await askSetup(
+        "Command to run after login, e.g. /server survival (empty = none)",
+        saved.redirectCommand || ""
+    );
+
     if (rl) rl.close();
 
     // readline pauses stdin when it closes - resume it so the
@@ -342,7 +363,8 @@ async function runSetupPanel() {
         username,
         version,
         controller,
-        password
+        password,
+        redirectCommand: normalizeCommand(redirectCommand)
     };
 
     try {
@@ -432,6 +454,7 @@ async function runSetupPanel() {
 
     let lastKickReason = null;
     let hasAttemptedLogin = false;
+    let authFlow = null;
 
     let combatSwingTimer = null;
     let combatTimeout = null;
@@ -3676,6 +3699,18 @@ function setSkin(value, notify) {
 
         hasAttemptedLogin = false;
 
+        if (authFlow) authFlow.dispose();
+        const flowBot = bot;
+        authFlow = createAuthFlow({
+            getPassword: () => PASSWORD,
+            getRedirectCommand: () => REDIRECT_COMMAND,
+            send: (text) => {
+                if (bot !== flowBot || !bot.entity) return;
+                try { flowBot.chat(text); } catch {}
+            },
+            log
+        });
+
         bot.loadPlugin(pathfinder);
 
         if (autoEatPlugin) {
@@ -3713,6 +3748,7 @@ function setSkin(value, notify) {
 
             reconnectAttempts = 0;
             interactiveChatAvailable = false;
+            if (authFlow) authFlow.onSpawn();
             setTimeout(() => {
                 if (!bot?.entity) return;
                 try {
@@ -3906,6 +3942,7 @@ function setSkin(value, notify) {
             log("status");
             log("login [password]");
             log("register [password]");
+            log("redirect <command|off|now>");
             log("cmd <server command>");
             log("reconnect");
             log("stop");
@@ -3934,6 +3971,7 @@ function setSkin(value, notify) {
             log("!status");
             log("!login [password]");
             log("!register [password]");
+            log("!redirect <command|off|now>");
             log("!cmd <server command>");
             log("!reconnect");
             log("!stop");
@@ -4745,6 +4783,31 @@ function setSkin(value, notify) {
                 }
 
                 // ====================================
+                // REDIRECT (command run automatically after login)
+                // ====================================
+
+                if (command === "redirect") {
+
+                    const arg = parts.join(" ").trim();
+
+                    if (!arg) {
+                        bot.chat(REDIRECT_COMMAND ? `Redirect: ${REDIRECT_COMMAND}` : "Redirect is off. Usage: !redirect <command|off|now>");
+                        return;
+                    }
+
+                    if (arg.toLowerCase() === "now") {
+                        if (!authFlow || !authFlow.redirectNow()) bot.chat("No redirect command set.");
+                        return;
+                    }
+
+                    REDIRECT_COMMAND = arg.toLowerCase() === "off" ? "" : normalizeCommand(arg);
+                    saveRedirectCommand();
+                    bot.chat(REDIRECT_COMMAND ? `Redirect set: ${REDIRECT_COMMAND}` : "Redirect turned off.");
+
+                    return;
+                }
+
+                // ====================================
                 // CMD (raw passthrough - sends /<text> as-is)
                 // ====================================
 
@@ -5303,22 +5366,10 @@ function setSkin(value, notify) {
                     `[SERVER] ${text}`
                 );
 
-                // Auto-login: most servers running an auth plugin
-                // (AuthMe-style) spam a "/login <password>" reminder
-                // until you log in - answer it once per connection.
-                if (
-                    !hasAttemptedLogin &&
-                    PASSWORD &&
-                    /\/login\b/i.test(text)
-                ) {
-
-                    hasAttemptedLogin = true;
-
-                    bot.chat(`/login ${PASSWORD}`);
-
-                    log("[+] Sent login command.");
-
-                }
+                // Auto register / login / redirect: recognises AuthMe-style
+                // prompts, answers them with the saved password and then
+                // runs the configured redirect command (see lib/auth-flow.js).
+                if (authFlow) authFlow.onMessage(text);
 
                 // This server formats normal chat as a system "message"
                 // instead of a real chat packet (e.g. "Member Name » text"),
@@ -5439,6 +5490,8 @@ function setSkin(value, notify) {
 
                 lastKickReason = null;
 
+                if (authFlow) authFlow.dispose();
+
                 resetTaskState();
 
                 if (manualDisconnect) {
@@ -5472,6 +5525,7 @@ function setSkin(value, notify) {
     VERSION = setupConfig.version;
     CONTROLLER = setupConfig.controller;
     PASSWORD = setupConfig.password || "";
+    REDIRECT_COMMAND = setupConfig.redirectCommand || "";
 
     if (Array.isArray(setupConfig.trustedPlayers)) {
         TRUSTED_PLAYERS = new Set(
@@ -6187,6 +6241,31 @@ function setSkin(value, notify) {
                 bot.chat(`/register ${pw} ${pw}`);
 
                 log("[+] Sent register command.");
+
+                return;
+            }
+
+            // ====================================
+            // REDIRECT (command run automatically after login)
+            // ====================================
+
+            if (command === "redirect") {
+
+                const arg = parts.join(" ").trim();
+
+                if (!arg) {
+                    log(REDIRECT_COMMAND ? `[+] Redirect: ${REDIRECT_COMMAND}` : "[!] Redirect is off. Usage: redirect <command|off|now>");
+                    return;
+                }
+
+                if (arg.toLowerCase() === "now") {
+                    if (!authFlow || !authFlow.redirectNow()) log("[!] No redirect command set.");
+                    return;
+                }
+
+                REDIRECT_COMMAND = arg.toLowerCase() === "off" ? "" : normalizeCommand(arg);
+                saveRedirectCommand();
+                log(REDIRECT_COMMAND ? `[+] Redirect set: ${REDIRECT_COMMAND}` : "[+] Redirect turned off.");
 
                 return;
             }
