@@ -16,6 +16,13 @@ const { createApiSecurity } = require("./lib/api-security");
 const { createNavigator } = require("./lib/navigation");
 const { createAuthFlow, normalizeCommand } = require("./lib/auth-flow");
 const {
+    validTransferTarget,
+    createTransferGuard,
+    createCookieStore,
+    encodeCookieResponse,
+    findPacketId
+} = require("./lib/transfer");
+const {
     createAdvancedSystems,
     threatPriority
 } = require("./lib/advanced-systems");
@@ -79,6 +86,14 @@ let VERSION = "1.21.8";
 let CONTROLLER = "TheROMZ53";
 let PASSWORD = "";
 let REDIRECT_COMMAND = "";
+
+// Server-initiated transfer ("Transferring to new server..."): while active,
+// HOST/PORT point at the transfer target and HOME_* remember the real server.
+let TRANSFER_ACTIVE = false;
+let HOME_HOST = "";
+let HOME_PORT = 25565;
+const transferGuard = createTransferGuard(5, 60_000);
+const clientCookies = createCookieStore();
 
 let TRUSTED_PLAYERS = new Set();
 
@@ -156,8 +171,8 @@ function saveCurrentProfile(name) {
     if (!cleanName) return false;
 
     serverProfiles.set(cleanName, {
-        host: HOST,
-        port: PORT,
+        host: TRANSFER_ACTIVE ? HOME_HOST : HOST,
+        port: TRANSFER_ACTIVE ? HOME_PORT : PORT,
         username: USERNAME,
         version: VERSION,
         controller: CONTROLLER,
@@ -176,6 +191,7 @@ function switchToProfile(name, notify) {
         return;
     }
 
+    TRANSFER_ACTIVE = false;
     HOST = profile.host;
     PORT = profile.port;
     USERNAME = profile.username;
@@ -455,6 +471,7 @@ async function runSetupPanel() {
     let lastKickReason = null;
     let hasAttemptedLogin = false;
     let authFlow = null;
+    let transferPending = false;
 
     let combatSwingTimer = null;
     let combatTimeout = null;
@@ -3679,6 +3696,62 @@ function setSkin(value, notify) {
             auth: "offline"
         });
 
+        // Handles the server telling the client to move to another host
+        // (transfer packet) and the cookies that usually come with it.
+        function installTransferSupport(currentBot) {
+            const client = currentBot._client;
+            if (!client) return;
+
+            client.on("store_cookie", (packet) => {
+                clientCookies.set(packet.key, packet.value);
+            });
+
+            client.on("cookie_request", (packet) => {
+                try {
+                    const protocol = minecraftData(currentBot.version).protocol;
+                    const id = findPacketId(protocol, client.state, "toServer", "cookie_response");
+                    if (id === null) return;
+                    client.writeRaw(
+                        encodeCookieResponse(id, packet.cookie, clientCookies.get(packet.cookie))
+                    );
+                } catch (error) {
+                    log("[!] Could not answer cookie request:", error.message);
+                }
+            });
+
+            client.on("transfer", (packet) => {
+                if (bot !== currentBot) return;
+
+                const target = validTransferTarget(packet.host, packet.port);
+                if (!target) {
+                    log("[!] Ignored invalid transfer target.");
+                    return;
+                }
+                if (!transferGuard.allow()) {
+                    log("[!] Too many server transfers in a short time. Ignoring this one.");
+                    return;
+                }
+
+                log(`[*] Server transfer requested -> ${target.host}:${target.port}`);
+
+                if (!TRANSFER_ACTIVE) {
+                    HOME_HOST = HOST;
+                    HOME_PORT = PORT;
+                }
+                TRANSFER_ACTIVE = true;
+                HOST = target.host;
+                PORT = target.port;
+                transferPending = true;
+
+                try {
+                    currentBot.end("transfer");
+                } catch (error) {
+                    transferPending = false;
+                    log("[!] Could not start transfer:", error.message);
+                }
+            });
+        }
+
         function installApiChatCapture() {
             if (!bot || apiChatWrappedBot === bot || typeof bot.chat !== "function") return;
             const currentBot = bot;
@@ -3703,13 +3776,15 @@ function setSkin(value, notify) {
         const flowBot = bot;
         authFlow = createAuthFlow({
             getPassword: () => PASSWORD,
-            getRedirectCommand: () => REDIRECT_COMMAND,
+            getRedirectCommand: () => (TRANSFER_ACTIVE ? "" : REDIRECT_COMMAND),
             send: (text) => {
                 if (bot !== flowBot || !bot.entity) return;
                 try { flowBot.chat(text); } catch {}
             },
             log
         });
+
+        installTransferSupport(bot);
 
         bot.loadPlugin(pathfinder);
 
@@ -5491,6 +5566,19 @@ function setSkin(value, notify) {
                 lastKickReason = null;
 
                 if (authFlow) authFlow.dispose();
+
+                // A server-requested transfer reconnects straight away to the
+                // new host; any other disconnect from a transferred server
+                // goes back to the real server.
+                if (transferPending) {
+                    transferPending = false;
+                    forceImmediateReconnect = true;
+                } else if (TRANSFER_ACTIVE) {
+                    TRANSFER_ACTIVE = false;
+                    HOST = HOME_HOST;
+                    PORT = HOME_PORT;
+                    log(`[*] Left the transferred server, returning to ${HOST}:${PORT}`);
+                }
 
                 resetTaskState();
 
