@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "ir.aydream"
-version = "1.0.2"
+version = "1.0.3"
 
 base { archivesName = "AydreamClient" }
 
@@ -30,7 +30,7 @@ test {
 
 processResources {
     inputs.property "version", project.version
-    filesMatching("fabric.mod.json") { expand "version": project.version }
+    filesMatching(["fabric.mod.json", "aydream.version"]) { expand "version": project.version }
 }
 
 tasks.withType(JavaCompile).configureEach {

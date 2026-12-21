@@ -28,8 +28,8 @@ public class AydreamScreen extends Screen {
     private static final int TEXT = 0xFFF5F5F7;
     private static final int MUTED = 0xFF9FA3B2;
 
-    private static final String[] SIDEBAR_LABELS = {"Dashboard", "Players", "Movement", "Combat", "Homes", "Automation", "Activity", "Inventory", "Info", "GitHub Actions", "Settings"};
-    private static final String[] SIDEBAR_VALUES = {"dashboard", "players", "movement", "combat", "homes", "automation", "activity", "inventory", "info", "actions", "settings"};
+    private static final String[] SIDEBAR_LABELS = {"Dashboard", "Players", "Movement", "Combat", "Homes", "Automation", "Activity", "Inventory", "Info", "GitHub Actions", "Settings", "Updates"};
+    private static final String[] SIDEBAR_VALUES = {"dashboard", "players", "movement", "combat", "homes", "automation", "activity", "inventory", "info", "actions", "settings", "updates"};
 
     public AydreamScreen(Screen parent) {
         super(Text.literal("Aydream Client"));
@@ -134,8 +134,10 @@ public class AydreamScreen extends Screen {
     }
 
     private String sidebarLabel(int index) {
+        boolean updateReady = SIDEBAR_VALUES[index].equals("updates") && session.updateInfo().available();
+        if (updateReady) return "Update!";
         if (width >= 720) return SIDEBAR_LABELS[index];
-        return new String[]{"Dash", "Players", "Move", "Combat", "Homes", "Auto", "Logs", "Items", "Info", "Actions", "Config"}[index];
+        return new String[]{"Dash", "Players", "Move", "Combat", "Homes", "Auto", "Logs", "Items", "Info", "Actions", "Config", "Updates"}[index];
     }
 
     private int sidebarWidth() {
@@ -453,6 +455,10 @@ public class AydreamScreen extends Screen {
         page = 0;
         init();
         if (value.equals("inventory")) session.refreshInventory();
+        if (value.equals("updates")) {
+            session.clearUpdateMessage();
+            session.checkForUpdates(true);
+        }
         if (value.equals("actions")) session.refreshGithubActions(false);
     }
 
