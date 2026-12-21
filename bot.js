@@ -15,6 +15,8 @@ const { createSetupInput } = require("./lib/setup-input");
 const { createApiSecurity } = require("./lib/api-security");
 const { createNavigator } = require("./lib/navigation");
 const { createAuthFlow, normalizeCommand } = require("./lib/auth-flow");
+const { createLogBuffer } = require("./lib/log-buffer");
+const { validateSettings } = require("./lib/bot-settings");
 const {
     validTransferTarget,
     createTransferGuard,
@@ -57,9 +59,12 @@ function formatLogArg(value) {
 
 }
 
+const dashboardLog = createLogBuffer(300);
+
 function log(...args) {
     const text = args.map(formatLogArg).join(" ");
     process.stdout.write(text + "\n");
+    try { dashboardLog.push(text, [PASSWORD]); } catch {}
     try {
         if (!logRotationInProgress && fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size >= LOG_MAX_BYTES) {
             logRotationInProgress = true;
@@ -297,6 +302,18 @@ function askQuestion(rl, question, defaultValue, inputLines, inputIndex) {
     });
 }
 
+function saveConfigPatch(patch) {
+    try {
+        let saved = {};
+        try { saved = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")); } catch { saved = {}; }
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify({ ...saved, ...patch }, null, 2));
+        return true;
+    } catch (error) {
+        log("[ERROR] Could not save config.json:", error.message);
+        return false;
+    }
+}
+
 function saveRedirectCommand() {
     try {
         let saved = {};
@@ -472,6 +489,7 @@ async function runSetupPanel() {
     let hasAttemptedLogin = false;
     let authFlow = null;
     let transferPending = false;
+    const connection = { state: "starting", reason: "", attempt: 0, retryAt: 0 };
 
     let combatSwingTimer = null;
     let combatTimeout = null;
@@ -556,6 +574,15 @@ async function runSetupPanel() {
             task,
             busy: isBusy(),
             lastActivity,
+            connection: {
+                state: connection.state,
+                reason: connection.reason,
+                attempt: connection.attempt,
+                retryIn: connection.state === "reconnecting"
+                    ? Math.max(0, Math.round((connection.retryAt - Date.now()) / 1000))
+                    : 0,
+                transferred: TRANSFER_ACTIVE
+            },
             players: bot?.players ? Object.values(bot.players)
                 .filter(player => player?.username)
                 .map(player => ({
@@ -686,6 +713,81 @@ async function runSetupPanel() {
                         res.end(JSON.stringify({ error: "invalid json" }));
                     }
                 });
+                return;
+            }
+
+            const route = String(req.url || "").split("?")[0];
+
+            if (req.method === "GET" && route === "/api/logs") {
+                const query = new URL(req.url, "http://localhost").searchParams;
+                res.writeHead(200);
+                res.end(JSON.stringify(dashboardLog.since(query.get("since") || 0, query.get("limit") || 100)));
+                return;
+            }
+
+            if (req.method === "GET" && route === "/api/settings") {
+                res.writeHead(200);
+                res.end(JSON.stringify({
+                    host: TRANSFER_ACTIVE ? HOME_HOST : HOST,
+                    port: TRANSFER_ACTIVE ? HOME_PORT : PORT,
+                    username: USERNAME,
+                    version: VERSION,
+                    controller: CONTROLLER,
+                    redirectCommand: REDIRECT_COMMAND,
+                    hasPassword: Boolean(PASSWORD)
+                }));
+                return;
+            }
+
+            if (req.method === "POST" && route === "/api/settings") {
+                let body = "";
+                req.on("data", chunk => {
+                    body += chunk;
+                    if (body.length > 10000) req.destroy();
+                });
+                req.on("end", () => {
+                    let data;
+                    try {
+                        data = JSON.parse(body || "{}");
+                    } catch {
+                        res.writeHead(400);
+                        res.end(JSON.stringify({ error: "invalid json" }));
+                        return;
+                    }
+                    const result = validateSettings(data);
+                    if (!result.ok) {
+                        res.writeHead(400);
+                        res.end(JSON.stringify({ error: result.errors.join(", ") }));
+                        return;
+                    }
+                    const c = result.changes;
+                    const connectionChanged = ["host", "port", "username", "version"].some(key => key in c);
+                    if (connectionChanged) TRANSFER_ACTIVE = false;
+                    if ("host" in c) HOST = c.host;
+                    if ("port" in c) PORT = c.port;
+                    if ("username" in c) USERNAME = c.username;
+                    if ("version" in c) VERSION = c.version;
+                    if ("controller" in c) CONTROLLER = c.controller;
+                    if ("redirectCommand" in c) REDIRECT_COMMAND = c.redirectCommand;
+                    if ("password" in c) PASSWORD = c.password;
+                    const saved = saveConfigPatch({
+                        host: HOST, port: PORT, username: USERNAME, version: VERSION,
+                        controller: CONTROLLER, password: PASSWORD, redirectCommand: REDIRECT_COMMAND
+                    });
+                    log("[+] Settings updated from the dashboard.");
+                    let reconnecting = false;
+                    if (data.reconnect === true) reconnecting = apiReconnect();
+                    res.writeHead(200);
+                    res.end(JSON.stringify({ ok: true, saved, reconnecting, needsReconnect: connectionChanged && !reconnecting }));
+                });
+                return;
+            }
+
+            if (req.method === "POST" && route === "/api/reconnect") {
+                req.resume();
+                const started = apiReconnect();
+                res.writeHead(200);
+                res.end(JSON.stringify({ ok: true, started, state: connection.state }));
                 return;
             }
 
@@ -3635,12 +3737,34 @@ function setSkin(value, notify) {
             `[*] Reconnecting in ${Math.round(delay / 1000)}s (attempt ${reconnectAttempts})...`
         );
 
+        connection.state = "reconnecting";
+        connection.attempt = reconnectAttempts;
+        connection.retryAt = Date.now() + delay;
+
         reconnectTimer =
             setTimeout(() => {
                 reconnectTimer = null;
                 connect();
             }, delay);
 
+    }
+
+    // Reconnect request from the dashboard; also works while the bot is offline.
+    function apiReconnect() {
+        if (connection.state === "connecting") return false;
+
+        reconnectAttempts = 0;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+
+        if (bot && bot.entity) {
+            manualReconnect(() => {});
+        } else {
+            connect();
+        }
+        return true;
     }
 
     function manualReconnect(notify) {
@@ -3687,6 +3811,9 @@ function setSkin(value, notify) {
         log(
             `[*] Connecting to ${HOST}:${PORT} as ${USERNAME}...`
         );
+
+        connection.state = "connecting";
+        connection.reason = "";
 
         bot = mineflayer.createBot({
             host: HOST,
@@ -3824,6 +3951,9 @@ function setSkin(value, notify) {
             reconnectAttempts = 0;
             interactiveChatAvailable = false;
             if (authFlow) authFlow.onSpawn();
+            connection.state = "connected";
+            connection.reason = "";
+            connection.attempt = 0;
             setTimeout(() => {
                 if (!bot?.entity) return;
                 try {
@@ -5536,6 +5666,7 @@ function setSkin(value, notify) {
             (reason) => {
 
                 lastKickReason = reason;
+                connection.reason = formatDisconnectReason(reason);
 
                 log(
                     `[!] Kicked: ${formatDisconnectReason(reason)}`
@@ -5564,6 +5695,8 @@ function setSkin(value, notify) {
                 );
 
                 lastKickReason = null;
+                connection.state = "disconnected";
+                connection.reason = shownReason;
 
                 if (authFlow) authFlow.dispose();
 
