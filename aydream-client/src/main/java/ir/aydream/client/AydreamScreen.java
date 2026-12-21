@@ -103,6 +103,413 @@ public class AydreamScreen extends Screen {
     }
 
     private int activeSidebarIndex() {
+        String activeValue = category.startsWith("player:") ? "players" : category;
+        for (int i = 0; i < SIDEBAR_VALUES.length; i++) {
+            if (SIDEBAR_VALUES[i].equals(activeValue)) return i;
+        }
+        return -1;
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (mouseX < sidebarWidth() + 12 && sidebarVisibleCount() < SIDEBAR_LABELS.length) {
+            int max = SIDEBAR_LABELS.length - sidebarVisibleCount();
+            int next = Math.max(0, Math.min(max, sidebarScroll + (verticalAmount < 0 ? 1 : -1)));
+            if (next != sidebarScroll) {
+                sidebarScroll = next;
+                init();
+            }
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
+    }
+
+    private int dashboardPanelWidth() {
+        return Math.min(760, Math.max(320, width - 40));
+    }
+
+    private int sidebarSpacing() {
+        int available = Math.max(220, height - 112);
+        return Math.max(19, Math.min(23, available / SIDEBAR_LABELS.length));
+    }
+
+    private String sidebarLabel(int index) {
+        if (width >= 720) return SIDEBAR_LABELS[index];
+        return new String[]{"Dash", "Players", "Move", "Combat", "Homes", "Auto", "Logs", "Items", "Info", "Actions", "Config"}[index];
+    }
+
+    private int sidebarWidth() {
+        return Math.max(88, Math.min(148, width / 4));
+    }
+
+    private int contentLeft() {
+        return sidebarWidth() + 12;
+    }
+
+    private int contentWidth() {
+        return Math.max(220, width - contentLeft() - 20);
+    }
+
+    private void buildCategory() {
+        int left = contentLeft() + 15;
+        int top = 132;
+        if (category.startsWith("player:")) {
+            buildPlayerDetail(category.substring(7));
+            return;
+        }
+        if (category.equals("actions")) {
+            buildActions();
+            return;
+        }
+        if (category.equals("settings")) {
+            buildSettings();
+            return;
+        }
+        if (category.equals("updates")) {
+            buildUpdates();
+            return;
+        }
+        if (category.equals("players")) {
+            buildPlayers();
+            return;
+        }
+        if (category.equals("inventory")) {
+            buildInventory();
+            return;
+        }
+        if (category.equals("homes")) {
+            buildHomes();
+            return;
+        }
+        if (category.equals("automation")) {
+            buildAutomation();
+            return;
+        }
+        if (category.equals("activity")) {
+            buildActivity();
+            return;
+        }
+
+        List<AydreamCommands.Entry> entries = AydreamCommands.forCategory(category);
+        int available = contentWidth() - 30;
+        int gap = 10;
+        int cols = AydreamLayout.columns(available, 150, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+        int rowHeight = 34;
+        int rows = Math.max(1, (height - top - 70) / rowHeight);
+        int perPage = rows * cols;
+        if (page * perPage >= entries.size()) page = 0;
+        int start = page * perPage;
+        int end = Math.min(start + perPage, entries.size());
+
+        for (int i = start; i < end; i++) {
+            AydreamCommands.Entry entry = entries.get(i);
+            int col = (i - start) % cols;
+            int row = (i - start) / cols;
+            addButton(left + col * (cellW + gap), top + row * rowHeight, cellW, 28, entry.label(), () -> apiAction(entry.command()));
+        }
+
+        int navY = Math.min(top + rows * rowHeight + 6, height - 40);
+        if (start > 0) {
+            addButton(left, navY, 80, 24, "<", () -> {
+                page--;
+                init();
+            });
+        }
+        if (end < entries.size()) {
+            addButton(left + 90, navY, 80, 24, ">", () -> {
+                page++;
+                init();
+            });
+        }
+    }
+
+    private void buildPlayers() {
+        int left = contentLeft() + 15;
+        int top = 132;
+        int available = Math.max(120, contentWidth() - 30);
+        int gap = 10;
+        int cols = AydreamLayout.columns(available, 205, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+        int rowHeight = 62;
+        int rowsPerPage = Math.max(1, (height - top - 48) / rowHeight);
+        int perPage = rowsPerPage * cols;
+
+        if (botState.nearbyPlayers.isEmpty()) {
+            contextText = botState.apiOnline ? "No players detected." : "Bot API is offline.";
+            return;
+        }
+
+        if (page * perPage >= botState.nearbyPlayers.size()) page = 0;
+        int start = page * perPage;
+        int end = Math.min(start + perPage, botState.nearbyPlayers.size());
+
+        for (int i = start; i < end; i++) {
+            String display = botState.nearbyPlayers.get(i);
+            String player = extractPlayerName(display);
+            int index = i - start;
+            int col = index % cols;
+            int row = index / cols;
+            int x = left + col * (cellW + gap);
+            int y = top + row * rowHeight;
+            int actionGap = 4;
+            int actionW = Math.max(36, (cellW - actionGap * 2) / 3);
+
+            addButton(x, y, cellW, 26, player, () -> openPlayer(player));
+            addButton(x, y + 30, actionW, 24, "Follow", () -> apiAction("!follow " + player));
+            addButton(x + actionW + actionGap, y + 30, actionW, 24, "Come", () -> apiAction("!come " + player));
+            addButton(x + (actionW + actionGap) * 2, y + 30, Math.max(36, cellW - (actionW + actionGap) * 2), 24, "Attack", () -> apiAction("!attack " + player));
+        }
+
+        int navY = Math.min(height - 30, top + rowsPerPage * rowHeight + 2);
+        if (start > 0) addButton(left, navY, 64, 22, "<", () -> { page--; init(); });
+        if (end < botState.nearbyPlayers.size()) addButton(left + 72, navY, 64, 22, ">", () -> { page++; init(); });
+    }
+
+    private void openPlayer(String player) {
+        category = "player:" + player;
+        page = 0;
+        init();
+    }
+
+    private void buildPlayerDetail(String player) {
+        contextText = findPlayerDisplay(player);
+        addGrid(132, 140, 30, 10,
+            cell("Follow", () -> apiAction("!follow " + player)),
+            cell("Come", () -> apiAction("!come " + player)),
+            cell("Attack", () -> apiAction("!attack " + player)),
+            cell("Look At", () -> apiAction("!look " + player)),
+            cell("Stop", () -> apiAction("!stop")),
+            cell("Back", () -> open("players")));
+    }
+
+    private String findPlayerDisplay(String player) {
+        for (String value : botState.nearbyPlayers) {
+            if (extractPlayerName(value).equalsIgnoreCase(player)) return value;
+        }
+        return player;
+    }
+
+    private void buildHomes() {
+        int left = contentLeft() + 15;
+        int available = contentWidth() - 30;
+        int bottom = addGrid(132, 120, 28, 8,
+            cell("Save Current", () -> apiAction("!sethome")),
+            cell("Refresh", this::forceRefresh),
+            cell("Home", () -> apiAction("!home")));
+
+        if (botState.savedHomes.isEmpty()) {
+            contextText = botState.apiOnline ? "No saved homes." : "Bot API is offline.";
+            return;
+        }
+
+        int gap = 10;
+        int cols = AydreamLayout.columns(available, 250, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+        int deleteW = 75;
+        for (int i = 0; i < botState.savedHomes.size(); i++) {
+            String home = botState.savedHomes.get(i);
+            int x = left + (i % cols) * (cellW + gap);
+            int y = bottom + 6 + (i / cols) * 40;
+            if (y > height - 40) break;
+            addButton(x, y, cellW - deleteW - 5, 28, "Go: " + home, () -> apiAction("!home " + home));
+            addButton(x + cellW - deleteW, y, deleteW, 28, "Delete", () -> apiAction("!delhome " + home));
+        }
+    }
+
+    private void buildAutomation() {
+        addGrid(190, 150, 28, 10,
+            cell("Auto Eat", () -> apiAction("!eat")),
+            cell("Autopilot On", () -> apiAction("!autopilot on")),
+            cell("Autopilot Off", () -> apiAction("!autopilot off")),
+            cell("Wander", () -> apiAction("!wander")),
+            cell("Clear Tasks", () -> apiAction("!clear")),
+            cell("Stop Everything", () -> apiAction("!stop")),
+            cell("Refresh Status", this::forceRefresh));
+        contextText = "Task: " + botState.botTask + "  |  Busy: " + botState.botBusy;
+    }
+
+    private void buildActivity() {
+        addGrid(190, 150, 28, 10,
+            cell("Refresh", this::forceRefresh),
+            cell("Stop", () -> apiAction("!stop")),
+            cell("Clear", () -> apiAction("!clear")));
+        contextText = "Last activity: " + botState.lastActivity;
+    }
+
+    private void buildInventory() {
+        int left = contentLeft() + 15;
+        int top = 150;
+        int available = Math.max(120, contentWidth() - 30);
+        int gap = 8;
+        int cols = AydreamLayout.columns(available, 112, gap);
+        int cellW = AydreamLayout.cellWidth(available, cols, gap);
+
+        addButton(left, top, cellW, 26, "Refresh", session::refreshInventory);
+        if (cols > 1) addButton(left + cellW + gap, top, cellW, 26, "Equip Armor", () -> apiAction("!armor"));
+        else addButton(left, top + 32, cellW, 26, "Equip Armor", () -> apiAction("!armor"));
+        if (cols > 2) addButton(left + (cellW + gap) * 2, top, cellW, 26, "Best Tool", () -> apiAction("!tool"));
+        else addButton(left, top + 64, cellW, 26, "Best Tool", () -> apiAction("!tool"));
+
+        contextText = "Held: " + botState.heldItem;
+        int gridTop = top + (cols > 2 ? 38 : 96);
+        int perPage = Math.max(1, cols * Math.max(1, (height - gridTop - 48) / 32));
+        int start = page * perPage;
+        int end = Math.min(start + perPage, botState.inventoryItems.size());
+        for (int i = start; i < end; i++) {
+            int index = i - start;
+            int col = index % cols;
+            int row = index / cols;
+            addButton(left + col * (cellW + gap), gridTop + row * 32, cellW, 26, botState.inventoryItems.get(i), () -> {});
+        }
+        int navY = Math.min(height - 34, gridTop + ((end - start + cols - 1) / cols) * 32 + 4);
+        if (start > 0) addButton(left, navY, 64, 22, "<", () -> { page--; init(); });
+        if (end < botState.inventoryItems.size()) addButton(left + 72, navY, 64, 22, ">", () -> { page++; init(); });
+    }
+
+    private void openUpdates() {
+        category = "updates";
+        page = 0;
+        session.clearUpdateMessage();
+        session.checkForUpdates(true);
+        init();
+    }
+
+    private void buildUpdates() {
+        int top = 132;
+        contextText = "Automatic update check uses the Aydream GitHub release.";
+        if (session.updateInfo().available()) {
+            addGrid(top + 70, 120, 30, 8,
+                cell("Download Update", session::downloadUpdate),
+                cell("Restart & Update", session::restartAndUpdate),
+                cell("Later", () -> open("dashboard")));
+        } else {
+            addGrid(top + 70, 140, 30, 8, cell("Check Again", this::openUpdates));
+        }
+    }
+
+    private void buildSettings() {
+        int left = contentLeft() + 20;
+        int top = 130;
+        int w = Math.min(470, Math.max(190, width - left - 38));
+
+        urlField = new net.minecraft.client.gui.widget.TextFieldWidget(textRenderer, left, top, w, 22, Text.literal("Local Bot API URL"));
+        urlField.setMaxLength(200);
+        urlField.setText(session.config().apiUrl());
+        addDrawableChild(urlField);
+
+        tokenField = new net.minecraft.client.gui.widget.TextFieldWidget(textRenderer, left, top + 32, w, 22, Text.literal("API Token"));
+        tokenField.setMaxLength(200);
+        tokenField.setText(session.config().apiToken());
+        addDrawableChild(tokenField);
+
+        githubTokenField = new net.minecraft.client.gui.widget.TextFieldWidget(textRenderer, left, top + 64, w, 22, Text.literal("GitHub Token (optional)"));
+        githubTokenField.setMaxLength(500);
+        githubTokenField.setText(session.config().githubToken());
+        addDrawableChild(githubTokenField);
+
+        addGrid(top + 100, 100, 28, 8,
+            cell("Save Settings", this::saveConfig),
+            cell("Test API", this::testConnection),
+            cell("Reset", this::resetConfig));
+        contextText = "The API is restricted to this computer. Tokens are stored in the local Minecraft config.";
+    }
+
+    private String contextText = "";
+
+    private void buildActions() {
+        addGrid(205, 110, 30, 10,
+            cell(actions.busy() ? "Running..." : "Run", session::runGithubWorkflow),
+            cell("Stop", session::stopGithubWorkflow),
+            cell("Refresh", () -> session.refreshGithubActions(true)));
+        contextText = "Workflow: aydream-client.yml";
+    }
+
+    private void saveConfig() {
+        session.saveConfig(fieldText(urlField, session.config().apiUrl()),
+            fieldText(tokenField, session.config().apiToken()),
+            fieldText(githubTokenField, session.config().githubToken()));
+        if (urlField != null) urlField.setText(session.config().apiUrl());
+    }
+
+    private void testConnection() {
+        session.testConnection(fieldText(urlField, session.config().apiUrl()),
+            fieldText(tokenField, session.config().apiToken()),
+            fieldText(githubTokenField, session.config().githubToken()));
+        if (urlField != null) urlField.setText(session.config().apiUrl());
+    }
+
+    private void resetConfig() {
+        session.resetConfig();
+        init();
+    }
+
+    private static String fieldText(net.minecraft.client.gui.widget.TextFieldWidget field, String fallback) {
+        return field == null ? fallback : field.getText();
+    }
+
+    private void open(String value) {
+        category = value;
+        page = 0;
+        init();
+        if (value.equals("inventory")) session.refreshInventory();
+        if (value.equals("actions")) session.refreshGithubActions(false);
+    }
+
+    private void addButton(int x, int y, int w, int h, String label, Runnable action) {
+        addDrawableChild(new AydreamButton(x, y, w, h, label, action));
+    }
+
+    private void apiAction(String command) {
+        session.runCommand(command);
+    }
+
+    private void forceRefresh() {
+        session.forceRefresh();
+    }
+
+    /** Called on the main thread when session state changed; rebuild widgets only where they depend on it. */
+    private void onSessionChange(AydreamSession.Scope scope) {
+        if (MinecraftClient.getInstance().currentScreen != this) return;
+        boolean rebuild = switch (scope) {
+            case LISTS -> category.equals("dashboard") || category.equals("players") || category.equals("homes");
+            case INVENTORY -> category.equals("inventory");
+            case ACTIONS -> category.equals("actions");
+            case UPDATE -> category.equals("dashboard") || category.equals("updates");
+        };
+        if (rebuild) init();
+    }
+
+    private String extractPlayerName(String value) {
+        int separator = value.indexOf("  ");
+        return separator > 0 ? value.substring(0, separator) : value;
+    }
+
+    @Override
+    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+        context.fill(0, 0, width, height, 0xFF090B12);
+
+        int sideW = sidebarWidth();
+        int panelX = sideW + 12;
+        int panelW = Math.max(140, width - panelX - 12);
+        int panelY = 76;
+        int panelH = Math.max(120, height - panelY - 12);
+
+        AydreamUi.panel(context, 12, 12, sideW, height - 24, false);
+        AydreamUi.panel(context, panelX, 12, panelW, 54, true);
+        AydreamUi.panel(context, panelX, panelY, panelW, panelH, false);
+
+        context.fill(24, 25, 50, 51, AydreamTheme.ACCENT);
+        context.drawText(textRenderer, Text.literal("A"), 32, 31, AydreamTheme.WHITE, true);
+        context.drawText(textRenderer, Text.literal("AYDREAM"), 58, 25, AydreamTheme.WHITE, true);
+        int subtitleSpace = sideW - 54;
+        String subtitle = textRenderer.getWidth("CLIENT CONTROL") <= subtitleSpace ? "CLIENT CONTROL"
+            : textRenderer.getWidth("CONTROL") <= subtitleSpace ? "CONTROL" : "";
+        if (!subtitle.isEmpty()) {
+            context.drawText(textRenderer, Text.literal(subtitle), 58, 39, AydreamTheme.MUTED, false);
+        }
+        context.drawText(textRenderer, Text.literal("NAVIGATION"), 24, 62, AydreamTheme.DIM, true);
+
         int activeIndex = activeSidebarIndex();
         int visible = sidebarVisibleCount();
         if (activeIndex >= sidebarScroll && activeIndex < sidebarScroll + visible) {
