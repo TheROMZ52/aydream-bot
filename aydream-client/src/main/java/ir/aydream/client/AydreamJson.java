@@ -21,7 +21,17 @@ public final class AydreamJson {
         String lastActivity,
         String position,
         List<String> players,
-        List<String> homes
+        List<String> homes,
+        String connectionState,
+        String connectionReason,
+        int retryIn
+    ) {}
+
+    public record LogSnapshot(long last, List<String> lines) {}
+
+    public record SettingsSnapshot(
+        String host, String port, String username, String version,
+        String controller, String redirectCommand, boolean hasPassword
     ) {}
 
     public record InventorySnapshot(List<String> items, String heldItem) {}
@@ -67,6 +77,18 @@ public final class AydreamJson {
             homes.add(entry.getKey());
         }
 
+        JsonObject connection = childObject(root, "connection");
+        String stateValue = primitive(connection, "state");
+        String reasonValue = primitive(connection, "reason");
+        int retryIn = 0;
+        try {
+            retryIn = Integer.parseInt(primitive(connection, "retryIn"));
+        } catch (NumberFormatException ignored) {
+            // no retry pending
+        }
+        String connectionState = isMissing(stateValue) ? "unknown" : stateValue;
+        String connectionReason = isMissing(reasonValue) ? "" : reasonValue;
+
         return new StatusSnapshot(
             primitive(root, "health"),
             primitive(root, "food"),
@@ -75,8 +97,71 @@ public final class AydreamJson {
             primitive(root, "lastActivity"),
             coordinates,
             List.copyOf(players),
-            List.copyOf(homes)
+            List.copyOf(homes),
+            connectionState,
+            connectionReason,
+            retryIn
         );
+    }
+
+    public static LogSnapshot parseLogs(String json) {
+        JsonObject root = object(json);
+        long last = 0L;
+        try {
+            last = Long.parseLong(primitive(root, "last"));
+        } catch (NumberFormatException ignored) {
+            // keep 0
+        }
+        List<String> lines = new ArrayList<>();
+        for (JsonElement element : array(root, "lines")) {
+            if (!element.isJsonObject()) continue;
+            String text = primitive(element.getAsJsonObject(), "text");
+            if (!isMissing(text)) lines.add(text);
+        }
+        return new LogSnapshot(last, List.copyOf(lines));
+    }
+
+    public static SettingsSnapshot parseSettings(String json) {
+        JsonObject root = object(json);
+        JsonElement has = root.get("hasPassword");
+        return new SettingsSnapshot(
+            blankIfMissing(primitive(root, "host")),
+            blankIfMissing(primitive(root, "port")),
+            blankIfMissing(primitive(root, "username")),
+            blankIfMissing(primitive(root, "version")),
+            blankIfMissing(primitive(root, "controller")),
+            blankIfMissing(primitive(root, "redirectCommand")),
+            has != null && has.isJsonPrimitive() && has.getAsBoolean()
+        );
+    }
+
+    /** Body for POST /api/settings; an empty password means "keep the current one". */
+    public static String settingsBody(String host, String port, String username, String version,
+                                      String controller, String redirectCommand, String password, boolean reconnect) {
+        JsonObject body = new JsonObject();
+        body.addProperty("host", host.trim());
+        try {
+            body.addProperty("port", Integer.parseInt(port.trim()));
+        } catch (NumberFormatException error) {
+            body.addProperty("port", port.trim());
+        }
+        body.addProperty("username", username.trim());
+        body.addProperty("version", version.trim());
+        body.addProperty("controller", controller.trim());
+        body.addProperty("redirectCommand", redirectCommand.trim());
+        if (password != null && !password.isEmpty()) body.addProperty("password", password);
+        if (reconnect) body.addProperty("reconnect", true);
+        return body.toString();
+    }
+
+    /** The "error" field of an API error response, or an empty string. */
+    public static String errorMessage(String json) {
+        String value = primitive(object(json), "error");
+        return isMissing(value) ? "" : value;
+    }
+
+    private static String blankIfMissing(String value) {
+        return isMissing(value) ? "" : value;
     }
 
     public static InventorySnapshot parseInventory(String json) {

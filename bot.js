@@ -687,7 +687,7 @@ async function runSetupPanel() {
 
                         const runCommand = apiCommandQueue.then(async () => {
                             apiResponseCapture = [];
-                            apiCaptureAllowChat = command.toLowerCase() === "!say";
+                            apiCaptureAllowChat = /^!say(\s|$)/i.test(command);
                             try {
                                 await apiCommandHandler(command);
                                 markActivity();

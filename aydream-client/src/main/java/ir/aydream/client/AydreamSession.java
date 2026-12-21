@@ -18,11 +18,13 @@ import java.util.function.Consumer;
  */
 public final class AydreamSession {
     /** What kind of state changed, so the screen can decide whether to rebuild its widgets. */
-    public enum Scope { LISTS, INVENTORY, ACTIONS, UPDATE }
+    public enum Scope { LISTS, INVENTORY, ACTIONS, UPDATE, LOGS, BOT }
 
     private static final long STATUS_INTERVAL_MS = 1000L;
     private static final long ACTIONS_INTERVAL_MS = 10_000L;
     private static final long UPDATE_INTERVAL_MS = 300_000L;
+    private static final long LOG_INTERVAL_MS = 1000L;
+    private static final int MAX_LOG_LINES = 200;
 
     private final Path gameDirectory;
     private final Consumer<Scope> listener;
@@ -44,6 +46,9 @@ public final class AydreamSession {
     private long nextActionsRefresh = 0L;
     private long nextUpdateCheck = 0L;
     private long commandSequence = 0L;
+    private long nextLogRefresh = 0L;
+    private volatile AydreamJson.SettingsSnapshot botSettings = null;
+    private volatile String botSettingsMessage = "";
 
     public AydreamSession(Path gameDirectory, Consumer<Scope> listener) {
         this.gameDirectory = gameDirectory;
@@ -59,6 +64,8 @@ public final class AydreamSession {
     public String settingsMessage() { return settingsMessage; }
     public AydreamUpdater.UpdateInfo updateInfo() { return updateInfo; }
     public String updateMessage() { return updateMessage; }
+    public AydreamJson.SettingsSnapshot botSettings() { return botSettings; }
+    public String botSettingsMessage() { return botSettingsMessage; }
 
     public void clearUpdateMessage() { updateMessage = ""; }
 
@@ -94,6 +101,7 @@ public final class AydreamSession {
         service.invalidateAll();
         nextStatusRefresh = 0L;
         nextActionsRefresh = 0L;
+        nextLogRefresh = 0L;
         actions.dispatching = false;
         actions.running = false;
         downloading = false;
@@ -130,6 +138,9 @@ public final class AydreamSession {
             botState.botTask = snapshot.task();
             botState.botBusy = snapshot.busy();
             botState.lastActivity = snapshot.lastActivity();
+            botState.connectionState = snapshot.connectionState();
+            botState.connectionReason = snapshot.connectionReason();
+            botState.retryIn = snapshot.retryIn();
             if (!snapshot.position().equals("--")) botState.botPosition = snapshot.position();
             botState.apiOnline = true;
             settingsMessage = "Connected";
@@ -193,6 +204,118 @@ public final class AydreamSession {
             if (channel != null) service.cancel(channel);
         }
         return request;
+    }
+
+    // ------------------------------------------------------- logs and chat
+
+    public void refreshLogs(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now < nextLogRefresh) return;
+        nextLogRefresh = now + LOG_INTERVAL_MS;
+
+        long since = botState.logLast;
+        HttpRequest request = apiRequest("logs", "/api/logs?since=" + since + "&limit=100", "GET", null);
+        if (request == null) return;
+
+        service.send("logs", request, result -> {
+            if (!result.ok() || result.status() != 200) return;
+            AydreamJson.LogSnapshot snapshot = AydreamJson.parseLogs(result.body());
+            List<String> merged;
+            if (snapshot.last() < botState.logLast) {
+                merged = new java.util.ArrayList<>(snapshot.lines());   // bot restarted, ids started over
+            } else {
+                merged = new java.util.ArrayList<>(botState.logLines);
+                merged.addAll(snapshot.lines());
+            }
+            while (merged.size() > MAX_LOG_LINES) merged.remove(0);
+            botState.logLines = List.copyOf(merged);
+            botState.logLast = snapshot.last();
+            if (!snapshot.lines().isEmpty()) notifyChange(Scope.LOGS);
+        });
+    }
+
+    /** "/home" runs a server command, anything else is chat. */
+    public void sendChat(String text) {
+        String value = text == null ? "" : text.trim();
+        if (value.isEmpty()) return;
+        String command = value.startsWith("/") ? "!cmd " + value.substring(1) : "!say " + value;
+        HttpRequest request = apiRequest(null, "/api/action", "POST", AydreamJson.commandBody(command));
+        if (request == null) {
+            botState.actionMessage = settingsMessage;
+            return;
+        }
+        botState.actionMessage = "Sending...";
+        service.send(null, request, result -> {
+            botState.actionMessage = result.ok() ? "Sent" : (result.kind() == AydreamApiResult.Kind.HTTP_ERROR ? "Bot is offline" : result.describe());
+            refreshLogs(true);
+        });
+    }
+
+    public void clearLogs() {
+        botState.logLines = List.of();
+    }
+
+    // --------------------------------------------- connection and bot settings
+
+    public void reconnectBot() {
+        HttpRequest request = apiRequest(null, "/api/reconnect", "POST", "{}");
+        if (request == null) {
+            botState.actionMessage = settingsMessage;
+            return;
+        }
+        botState.actionMessage = "Reconnecting...";
+        service.send(null, request, result -> {
+            botState.actionMessage = result.ok() ? "Reconnect started" : result.describe();
+            refreshStatus(true);
+            refreshLogs(true);
+        });
+    }
+
+    public void loadBotSettings() {
+        HttpRequest request = apiRequest("bot-settings", "/api/settings", "GET", null);
+        if (request == null) {
+            botSettingsMessage = settingsMessage;
+            notifyChange(Scope.BOT);
+            return;
+        }
+        botSettingsMessage = "Loading...";
+        service.send("bot-settings", request, result -> {
+            if (result.ok() && result.status() == 200) {
+                botSettings = AydreamJson.parseSettings(result.body());
+                botSettingsMessage = "";
+            } else {
+                botSettingsMessage = result.describe();
+            }
+            notifyChange(Scope.BOT);
+        });
+    }
+
+    public record BotForm(String host, String port, String username, String version,
+                          String controller, String redirectCommand, String password) {}
+
+    public void saveBotSettings(BotForm form, boolean reconnect) {
+        String body = AydreamJson.settingsBody(form.host(), form.port(), form.username(), form.version(),
+            form.controller(), form.redirectCommand(), form.password(), reconnect);
+        HttpRequest request = apiRequest(null, "/api/settings", "POST", body);
+        if (request == null) {
+            botSettingsMessage = settingsMessage;
+            return;
+        }
+        botSettingsMessage = "Saving...";
+        service.send(null, request, result -> {
+            if (result.ok()) {
+                botSettingsMessage = reconnect ? "Saved, reconnecting..." : "Saved";
+                if (reconnect) refreshStatus(true);
+                loadBotSettings();
+            } else if (result.kind() == AydreamApiResult.Kind.HTTP_ERROR) {
+                String error = AydreamJson.errorMessage(result.body());
+                botSettingsMessage = error.isEmpty() ? "Rejected: HTTP " + result.status() : "Rejected: " + error;
+                notifyChange(Scope.BOT);
+            } else {
+                botSettingsMessage = result.describe();
+                notifyChange(Scope.BOT);
+            }
+        });
     }
 
     // -------------------------------------------------------- GitHub Actions

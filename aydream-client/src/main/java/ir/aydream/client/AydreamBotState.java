@@ -19,4 +19,9 @@ public final class AydreamBotState {
     public volatile List<String> actionResponses = List.of();
     public volatile String lastActivity = "--";
     public volatile String botBusy = "--";
+    public volatile String connectionState = "unknown";
+    public volatile String connectionReason = "";
+    public volatile int retryIn = 0;
+    public volatile List<String> logLines = List.of();
+    public volatile long logLast = 0L;
 }

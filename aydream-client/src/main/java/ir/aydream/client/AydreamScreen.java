@@ -4,8 +4,10 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class AydreamScreen extends Screen {
@@ -16,6 +18,12 @@ public class AydreamScreen extends Screen {
     private String category = "dashboard";
     private int page = 0;
     private int sidebarScroll = 0;
+    private int logScroll = 0;
+    private TextFieldWidget chatField;
+    private final List<TextFieldWidget> botFields = new ArrayList<>();
+    private final List<FormLabel> formLabels = new ArrayList<>();
+
+    private record FormLabel(String text, int x, int y) {}
     private net.minecraft.client.gui.widget.TextFieldWidget githubTokenField;
     private net.minecraft.client.gui.widget.TextFieldWidget urlField;
     private net.minecraft.client.gui.widget.TextFieldWidget tokenField;
@@ -28,8 +36,8 @@ public class AydreamScreen extends Screen {
     private static final int TEXT = 0xFFF5F5F7;
     private static final int MUTED = 0xFF9FA3B2;
 
-    private static final String[] SIDEBAR_LABELS = {"Dashboard", "Players", "Movement", "Combat", "Homes", "Automation", "Activity", "Inventory", "Info", "GitHub Actions", "Settings", "Updates"};
-    private static final String[] SIDEBAR_VALUES = {"dashboard", "players", "movement", "combat", "homes", "automation", "activity", "inventory", "info", "actions", "settings", "updates"};
+    private static final String[] SIDEBAR_LABELS = {"Dashboard", "Players", "Movement", "Combat", "Homes", "Automation", "Activity", "Inventory", "Info", "Bot Settings", "GitHub Actions", "Settings", "Updates"};
+    private static final String[] SIDEBAR_VALUES = {"dashboard", "players", "movement", "combat", "homes", "automation", "activity", "inventory", "info", "bot", "actions", "settings", "updates"};
 
     public AydreamScreen(Screen parent) {
         super(Text.literal("Aydream Client"));
@@ -121,6 +129,10 @@ public class AydreamScreen extends Screen {
             }
             return true;
         }
+        if (category.equals("activity") && mouseX >= sidebarWidth() + 12) {
+            logScroll = Math.max(0, logScroll + (verticalAmount > 0 ? 3 : -3));
+            return true;
+        }
         return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
     }
 
@@ -137,7 +149,7 @@ public class AydreamScreen extends Screen {
         boolean updateReady = SIDEBAR_VALUES[index].equals("updates") && session.updateInfo().available();
         if (updateReady) return "Update!";
         if (width >= 720) return SIDEBAR_LABELS[index];
-        return new String[]{"Dash", "Players", "Move", "Combat", "Homes", "Auto", "Logs", "Items", "Info", "Actions", "Config", "Updates"}[index];
+        return new String[]{"Dash", "Players", "Move", "Combat", "Homes", "Auto", "Logs", "Items", "Info", "Bot", "Actions", "Config", "Updates"}[index];
     }
 
     private int sidebarWidth() {
@@ -161,6 +173,10 @@ public class AydreamScreen extends Screen {
         }
         if (category.equals("actions")) {
             buildActions();
+            return;
+        }
+        if (category.equals("bot")) {
+            buildBotSettings();
             return;
         }
         if (category.equals("settings")) {
@@ -332,11 +348,82 @@ public class AydreamScreen extends Screen {
     }
 
     private void buildActivity() {
-        addGrid(190, 150, 28, 10,
-            cell("Refresh", this::forceRefresh),
-            cell("Stop", () -> apiAction("!stop")),
-            cell("Clear", () -> apiAction("!clear")));
-        contextText = "Last activity: " + botState.lastActivity;
+        int left = contentLeft() + 15;
+        int available = contentWidth() - 30;
+        int gap = 6;
+        int fieldY = height - 64;
+        int buttonY = height - 38;
+
+        chatField = new TextFieldWidget(textRenderer, left, fieldY, available, 20, Text.literal("Message or /command"));
+        chatField.setMaxLength(200);
+        chatField.setPlaceholder(Text.literal("Message, or /command"));
+        addDrawableChild(chatField);
+
+        int buttonW = AydreamLayout.cellWidth(available, 3, gap);
+        addButton(left, buttonY, buttonW, 20, "Send", this::sendChatField);
+        addButton(left + buttonW + gap, buttonY, buttonW, 20, "Reconnect", session::reconnectBot);
+        addButton(left + (buttonW + gap) * 2, buttonY, buttonW, 20, "Clear", () -> {
+            session.clearLogs();
+            logScroll = 0;
+        });
+        contextText = "";
+    }
+
+    private void sendChatField() {
+        if (chatField == null) return;
+        String text = chatField.getText();
+        if (text.isBlank()) return;
+        session.sendChat(text);
+        chatField.setText("");
+        logScroll = 0;
+    }
+
+    private static final String[] BOT_LABELS = {
+        "Server host", "Port", "Bot username", "Version", "Owner (controller)", "Command after login", "New password (empty = keep)"
+    };
+
+    private void buildBotSettings() {
+        botFields.clear();
+        formLabels.clear();
+        AydreamJson.SettingsSnapshot saved = session.botSettings();
+        String[] values = saved == null
+            ? new String[] {"", "", "", "", "", "", ""}
+            : new String[] {saved.host(), saved.port(), saved.username(), saved.version(), saved.controller(), saved.redirectCommand(), ""};
+
+        int left = contentLeft() + 15;
+        int available = contentWidth() - 30;
+        int gap = 12;
+        int cols = available >= 440 ? 2 : 1;
+        int fieldW = AydreamLayout.cellWidth(available, cols, gap);
+        int top = 120;
+        int pitch = 34;
+
+        for (int i = 0; i < BOT_LABELS.length; i++) {
+            int x = left + (i % cols) * (fieldW + gap);
+            int y = top + (i / cols) * pitch;
+            TextFieldWidget field = new TextFieldWidget(textRenderer, x, y, fieldW, 18, Text.literal(BOT_LABELS[i]));
+            field.setMaxLength(i == 6 ? 128 : 100);
+            field.setText(values[i]);
+            addDrawableChild(field);
+            botFields.add(field);
+            formLabels.add(new FormLabel(BOT_LABELS[i], x, y - 11));
+        }
+
+        int rows = (BOT_LABELS.length + cols - 1) / cols;
+        addGrid(top + rows * pitch + 2, 100, 22, 6,
+            cell("Save", () -> submitBotSettings(false)),
+            cell("Save & Reconnect", () -> submitBotSettings(true)),
+            cell("Reload", session::loadBotSettings));
+        contextText = "";
+    }
+
+    private void submitBotSettings(boolean reconnect) {
+        if (botFields.size() < BOT_LABELS.length) return;
+        session.saveBotSettings(new AydreamSession.BotForm(
+            botFields.get(0).getText(), botFields.get(1).getText(), botFields.get(2).getText(),
+            botFields.get(3).getText(), botFields.get(4).getText(), botFields.get(5).getText(),
+            botFields.get(6).getText()), reconnect);
+        botFields.get(6).setText("");
     }
 
     private void buildInventory() {
@@ -455,6 +542,11 @@ public class AydreamScreen extends Screen {
         page = 0;
         init();
         if (value.equals("inventory")) session.refreshInventory();
+        if (value.equals("activity")) {
+            logScroll = 0;
+            session.refreshLogs(true);
+        }
+        if (value.equals("bot")) session.loadBotSettings();
         if (value.equals("updates")) {
             session.clearUpdateMessage();
             session.checkForUpdates(true);
@@ -482,6 +574,8 @@ public class AydreamScreen extends Screen {
             case INVENTORY -> category.equals("inventory");
             case ACTIONS -> category.equals("actions");
             case UPDATE -> category.equals("dashboard") || category.equals("updates");
+            case LOGS -> false;
+            case BOT -> category.equals("bot");
         };
         if (rebuild) init();
     }
@@ -542,11 +636,11 @@ public class AydreamScreen extends Screen {
             context.drawText(textRenderer, Text.literal("Minecraft 1.21.8 • Local API"), panelX + 12, 39, AydreamTheme.MUTED, false);
         }
 
-        int statusColor = botState.apiOnline ? AydreamTheme.GREEN : AydreamTheme.RED;
+        int statusColor = botStatusColor();
         int statusX = panelW < 300 ? panelX + 12 : Math.max(panelX + 12, width - 158);
         int statusY = panelW < 300 ? 43 : 28;
         context.fill(statusX, statusY, statusX + 10, statusY + 11, statusColor);
-        context.drawText(textRenderer, Text.literal(botState.apiOnline ? "ONLINE" : "OFFLINE"), statusX + 15, statusY + 1, statusColor, true);
+        context.drawText(textRenderer, Text.literal(botStatusLabel()), statusX + 15, statusY + 1, statusColor, true);
 
         if (category.equals("dashboard")) {
             context.drawText(textRenderer, Text.literal("Your bot at a glance"), panelX + 22, 91, AydreamTheme.WHITE, true);
@@ -573,7 +667,7 @@ public class AydreamScreen extends Screen {
                 lineY += 13;
             }
             if (botState.nearbyPlayers.isEmpty()) {
-                context.drawText(textRenderer, Text.literal(botState.apiOnline ? "No players nearby" : "Waiting for API connection"), x1 + 4, lineY, AydreamTheme.DIM, false);
+                context.drawText(textRenderer, Text.literal(dashboardHint()), x1 + 4, lineY, AydreamTheme.DIM, false);
             }
             int rightX = panelX + Math.max(90, panelW / 2);
             context.drawText(textRenderer, Text.literal("SAVED HOMES  " + botState.savedHomes.size()), rightX, 218, AydreamTheme.WHITE, true);
@@ -614,17 +708,119 @@ public class AydreamScreen extends Screen {
         }
 
         context.drawText(textRenderer, Text.literal("/dream"), 22, height - 14, AydreamTheme.DIM, false);
+        if (category.equals("activity")) renderLogs(context, panelX);
+        if (category.equals("bot")) renderBotForm(context, panelX);
         super.render(context, mouseX, mouseY, delta);
+    }
+
+    private String botStatusLabel() {
+        if (!botState.apiOnline) return "API OFFLINE";
+        return switch (botState.connectionState) {
+            case "connected" -> "BOT ONLINE";
+            case "connecting" -> "CONNECTING";
+            case "reconnecting" -> "RETRY " + botState.retryIn + "s";
+            case "disconnected" -> "BOT OFFLINE";
+            default -> "ONLINE";
+        };
+    }
+
+    private int botStatusColor() {
+        if (!botState.apiOnline) return AydreamTheme.RED;
+        return switch (botState.connectionState) {
+            case "connecting", "reconnecting" -> AydreamTheme.ORANGE;
+            case "disconnected" -> AydreamTheme.RED;
+            default -> AydreamTheme.GREEN;
+        };
+    }
+
+    /** One line explaining why nothing is shown yet. */
+    private String dashboardHint() {
+        if (!botState.apiOnline) {
+            String reason = session.settingsMessage();
+            return reason.isEmpty() || reason.equals("Connected") ? "Waiting for API connection" : "API: " + reason;
+        }
+        if (!botState.connectionState.equals("connected") && !botState.connectionState.equals("unknown")) {
+            String reason = botState.connectionReason.isEmpty() ? "" : " (" + botState.connectionReason + ")";
+            return "Bot " + botState.connectionState + reason;
+        }
+        return "No players nearby";
+    }
+
+    private void renderLogs(DrawContext context, int panelX) {
+        int x = contentLeft() + 15;
+        int w = contentWidth() - 30;
+        int top = 104;
+        int bottom = height - 72;
+        int lineHeight = 10;
+        int rows = Math.max(2, (bottom - top) / lineHeight);
+
+        context.drawText(textRenderer, Text.literal(botStatusLabel()), panelX + 100, 91, botStatusColor(), true);
+        if (!botState.connectionReason.isEmpty() && !botState.connectionState.equals("connected")) {
+            String reason = textRenderer.trimToWidth(botState.connectionReason, Math.max(40, w - 190));
+            context.drawText(textRenderer, Text.literal(reason), panelX + 190, 91, AydreamTheme.MUTED, false);
+        }
+        if (!botState.actionMessage.isEmpty()) {
+            context.drawText(textRenderer, Text.literal(botState.actionMessage), x, height - 14, AydreamTheme.ACCENT, false);
+        }
+
+        context.fill(x - 4, top - 4, x + w + 4, bottom + 2, 0x66000000);
+        List<String> lines = botState.logLines;
+        int total = lines.size();
+        if (total == 0) {
+            String empty = botState.apiOnline ? "No log lines yet" : "Connect to the bot API to see logs";
+            context.drawText(textRenderer, Text.literal(empty), x, top, AydreamTheme.DIM, false);
+            return;
+        }
+        logScroll = Math.min(logScroll, Math.max(0, total - rows));
+        int end = total - logScroll;
+        int start = Math.max(0, end - rows);
+        for (int i = start; i < end; i++) {
+            String line = lines.get(i);
+            int color = line.startsWith("[!]") || line.contains("ERROR") ? AydreamTheme.RED
+                : line.startsWith("[+]") ? AydreamTheme.GREEN
+                : line.startsWith("[*]") || line.startsWith("[-]") ? AydreamTheme.ORANGE
+                : line.startsWith("[SERVER]") ? AydreamTheme.WHITE : AydreamTheme.MUTED;
+            context.drawText(textRenderer, Text.literal(textRenderer.trimToWidth(line, w)), x, top + (i - start) * lineHeight, color, false);
+        }
+        if (logScroll > 0) {
+            context.drawText(textRenderer, Text.literal("v " + logScroll), x + w - 24, bottom - 8, AydreamTheme.ACCENT, true);
+        }
+    }
+
+    private void renderBotForm(DrawContext context, int panelX) {
+        String message = session.botSettingsMessage();
+        if (!message.isEmpty()) {
+            boolean good = message.startsWith("Saved");
+            context.drawText(textRenderer, Text.literal(textRenderer.trimToWidth(message, Math.max(60, contentWidth() - 90))),
+                panelX + 100, 91, good ? AydreamTheme.GREEN : AydreamTheme.ORANGE, false);
+        }
+        for (FormLabel label : formLabels) {
+            context.drawText(textRenderer, Text.literal(label.text()), label.x(), label.y(), AydreamTheme.DIM, false);
+        }
     }
 
     @Override
     public void tick() {
         super.tick();
         switch (category) {
-            case "dashboard", "players", "homes", "automation", "activity" -> session.refreshStatus(false);
+            case "dashboard", "players", "homes", "automation" -> session.refreshStatus(false);
+            case "activity" -> {
+                session.refreshStatus(false);
+                session.refreshLogs(false);
+            }
             case "actions" -> session.refreshGithubActions(false);
             default -> { }
         }
+    }
+
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        boolean enter = keyCode == 257 || keyCode == 335;
+        if (enter && category.equals("activity") && chatField != null && chatField.isFocused()) {
+            sendChatField();
+            return true;
+        }
+        return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override
