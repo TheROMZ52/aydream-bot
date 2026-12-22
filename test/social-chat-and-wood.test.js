@@ -112,3 +112,38 @@ test("countLogs only counts natural logs", () => {
     assert.equal(wood.countLogs([{ name: "oak_log", count: 10 }, { name: "birch_log", count: 5 }, { name: "stripped_oak_log", count: 9 }, { name: "stick", count: 4 }]), 15);
     assert.equal(wood.countLogs(null), 0);
 });
+
+test("more intents are understood", () => {
+    assert.equal(chat.detectIntent("chikar mikoni?"), "doing");
+    assert.equal(chat.detectIntent("kojayi"), "where");
+    assert.equal(chat.detectIntent("bede be man ye almas"), "beg");
+    assert.equal(chat.detectIntent("komak mikhastam"), "help");
+    assert.equal(chat.detectIntent("bebakhshid"), "sorry");
+    assert.equal(chat.detectIntent("afarin"), "praise");
+    assert.equal(chat.detectIntent("hahaha"), "laugh");
+    assert.equal(chat.detectIntent("khosh omadi"), "welcome");
+    assert.equal(chat.detectIntent("sobh bekheyr"), "morning");
+    assert.equal(chat.detectIntent("shab bekheyr"), "night");
+});
+
+test("every intent has a finglish reply with the name", () => {
+    const intents = ["greeting", "greetHow", "how", "thanks", "bye", "welcome", "morning", "night", "isBot", "name", "doing", "where", "beg", "help", "sorry", "praise", "laugh"];
+    for (const intent of intents) {
+        for (const rng of [() => 0, () => 0.5, () => 0.999]) {
+            const text = chat.replyFor(intent, "Ali", rng);
+            assert.ok(text && text.length > 2, intent);
+            if (intent !== "laugh") assert.match(text, /Ali/, intent);
+        }
+    }
+});
+
+test("doing replies reflect what the bot is up to", () => {
+    assert.match(chat.replyFor("doing", "Ali", first, { wantedLabel: "nan" }), /nan/);
+    assert.match(chat.replyFor("doing", "Ali", first, { busy: true }), /kar|kari/);
+    assert.match(chat.replyFor("doing", "Ali", first, {}), /bikaram/);
+});
+
+test("idle lines exist", () => {
+    assert.ok(chat.idleLine(first).length > 3);
+    assert.ok(chat.idleLine(() => 0.999).length > 3);
+});
