@@ -341,6 +341,9 @@ public class AydreamScreen extends Screen {
             cell("Autopilot On", () -> apiAction("!autopilot on")),
             cell("Autopilot Off", () -> apiAction("!autopilot off")),
             cell("Wander", () -> apiAction("!wander")),
+            cell("Chop 32 Wood", () -> apiAction("!wood 32")),
+            cell("Social On", () -> apiAction("!social on")),
+            cell("Social Off", () -> apiAction("!social off")),
             cell("Clear Tasks", () -> apiAction("!clear")),
             cell("Stop Everything", () -> apiAction("!stop")),
             cell("Refresh Status", this::forceRefresh));

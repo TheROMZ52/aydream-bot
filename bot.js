@@ -16,6 +16,8 @@ const { createApiSecurity } = require("./lib/api-security");
 const { createNavigator } = require("./lib/navigation");
 const { createAuthFlow, normalizeCommand } = require("./lib/auth-flow");
 const { createLogBuffer } = require("./lib/log-buffer");
+const social = require("./lib/social-chat");
+const wood = require("./lib/wood");
 const { validateSettings } = require("./lib/bot-settings");
 const {
     validTransferTarget,
@@ -478,6 +480,7 @@ async function runSetupPanel() {
     let isMining = false;
     let isFarming = false;
     let isCollecting = false;
+    let isChopping = false;
     let huntTarget = null;
     let huntInterval = null;
 
@@ -873,6 +876,7 @@ async function runSetupPanel() {
         isMining = false;
         isFarming = false;
         isCollecting = false;
+        isChopping = false;
         if (autoModeInterval) {
             clearInterval(autoModeInterval);
             autoModeInterval = null;
@@ -1059,6 +1063,7 @@ async function runSetupPanel() {
             isMining ||
             isFarming ||
             isCollecting ||
+            isChopping ||
             isGuarding ||
             huntTarget !== null ||
             depositInProgress
@@ -1078,6 +1083,7 @@ async function runSetupPanel() {
         isMining = false;
         isFarming = false;
         isCollecting = false;
+        isChopping = false;
         huntTarget = null;
         autoMode = false;
 
@@ -2422,6 +2428,228 @@ async function runSetupPanel() {
     // there's nothing left to pick up (auto-pickup on touch).
     // ============================================
 
+    // ============================================
+    // Chop trees: collect N logs, pick the drops up and walk back
+    // to where the task started. Only natural trees (with leaves)
+    // are cut, so players' wooden builds are left alone.
+    // ============================================
+
+    async function chopWood(target, notify) {
+
+        if (!bot?.entity || !mcData) return;
+
+        const goal = Math.max(1, Math.min(256, Math.floor(target)));
+        const home = bot.entity.position.clone();
+        const baseline = wood.countLogs(bot.inventory.items());
+        const ignored = new Set();
+        const keyOf = (p) => `${p.x},${p.y},${p.z}`;
+        const logIds = new Set(
+            Object.values(mcData.blocksByName)
+                .filter((block) => wood.isChoppableLog(block.name))
+                .map((block) => block.id)
+        );
+        const nameAt = (x, y, z) => bot.blockAt(new Vec3(x, y, z))?.name;
+        const gathered = () => wood.countLogs(bot.inventory.items()) - baseline;
+
+        isChopping = true;
+        notify(`Chopping ${goal} logs...`);
+
+        try {
+            for (let trees = 0; isChopping && bot.entity && gathered() < goal && trees < 80; trees++) {
+
+                if (bot.inventory.emptySlotCount() === 0) {
+                    notify("Inventory is full.");
+                    break;
+                }
+
+                const block = bot.findBlock({
+                    matching: (candidate) => logIds.has(candidate.type) && !ignored.has(keyOf(candidate.position)),
+                    maxDistance: 64
+                });
+
+                if (!block) {
+                    notify("No more trees nearby.");
+                    break;
+                }
+
+                const tree = wood.collectTree(block.position, nameAt);
+                for (const position of tree) ignored.add(keyOf(position));
+
+                if (!wood.isNaturalTree(tree, nameAt)) continue;
+
+                for (const position of tree) {
+                    if (!isChopping || !bot.entity || gathered() >= goal) break;
+
+                    const logBlock = bot.blockAt(new Vec3(position.x, position.y, position.z));
+                    if (!logBlock || !wood.isChoppableLog(logBlock.name)) continue;
+
+                    try {
+                        if (bot.entity.position.distanceTo(logBlock.position.offset(0.5, 0.5, 0.5)) > 4.5) {
+                            await navigator.goto(new goals.GoalNear(logBlock.position.x, logBlock.position.y, logBlock.position.z, 3));
+                        }
+                        await equipBestTool(logBlock);
+                        await bot.dig(logBlock);
+                    } catch (error) {
+                        // too high or unreachable: leave the rest of this tree
+                        break;
+                    }
+                }
+
+                await pickUpNearbyItems(10, () => isChopping);
+            }
+        } finally {
+            isChopping = false;
+        }
+
+        const total = gathered();
+
+        try {
+            if (bot.entity && bot.entity.position.distanceTo(home) > 3) {
+                await navigator.goto(new goals.GoalNear(home.x, home.y, home.z, 2));
+            }
+        } catch (error) {
+            notify("Could not walk back to the start.");
+        }
+
+        notify(`Chopping finished: ${total} logs.`);
+    }
+
+    // Walks to dropped items around the bot (they are picked up on touch).
+    async function pickUpNearbyItems(radius, shouldContinue = () => true) {
+        for (let i = 0; i < 16 && shouldContinue() && bot?.entity; i++) {
+            const items = Object.values(bot.entities)
+                .filter((entity) =>
+                    entity.name === "item" &&
+                    entity.position &&
+                    entity.position.distanceTo(bot.entity.position) <= radius)
+                .sort((a, b) =>
+                    a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position));
+
+            if (items.length === 0) return;
+
+            try {
+                await navigator.goto(new goals.GoalNear(items[0].position.x, items[0].position.y, items[0].position.z, 1));
+            } catch (error) {
+                return;
+            }
+            await sleep(250);
+        }
+    }
+
+    // ============================================
+    // Social behaviour: greeting players, answering small talk in
+    // Finglish, asking for an item and thanking when it arrives.
+    // ============================================
+
+    const replyLimiter = social.createRateLimiter({ perKeyMs: 30_000, globalMax: 6, globalWindowMs: 60_000 });
+    const greetLimiter = social.createRateLimiter({ perKeyMs: 10 * 60_000, globalMax: 4, globalWindowMs: 60_000 });
+    const askLimiter = social.createRateLimiter({ perKeyMs: 5 * 60_000, globalMax: 2, globalWindowMs: 60_000 });
+    let socialEnabled = true;
+    let socialInterval = null;
+    let socialReadyAt = 0;
+    let wantedItem = null;
+
+    function socialSay(text, minDelay = 1500, maxDelay = 3500) {
+        const delay = minDelay + Math.random() * (maxDelay - minDelay);
+        const connectionBot = bot;
+        setTimeout(() => {
+            if (socialEnabled && bot === connectionBot && bot?.entity) bot.chat(text);
+        }, delay);
+    }
+
+    function nearbyPlayerList(radius) {
+        if (!bot?.entity) return [];
+        return Object.values(bot.players)
+            .filter((player) => player.username !== bot.username && player.entity)
+            .map((player) => ({ name: player.username, distance: bot.entity.position.distanceTo(player.entity.position) }))
+            .filter((player) => player.distance <= radius)
+            .sort((a, b) => a.distance - b.distance);
+    }
+
+    function countWanted(name) {
+        return bot.inventory.items()
+            .filter((item) => social.itemMatches(name, item.name))
+            .reduce((sum, item) => sum + item.count, 0);
+    }
+
+    function startWanting(itemInput, count, targetName) {
+        const known = new Set(Object.keys(mcData.itemsByName));
+        const name = social.resolveItemName(itemInput, known);
+        if (!name) return null;
+
+        wantedItem = {
+            name,
+            label: social.itemLabel(name),
+            count,
+            seen: countWanted(name),
+            received: 0,
+            askedAt: 0,
+            lastThanked: 0
+        };
+
+        const targets = targetName ? [targetName] : nearbyPlayerList(12).filter((p) => p.name !== CONTROLLER).slice(0, 1).map((p) => p.name);
+        for (const player of targets) {
+            wantedItem.askedAt = Date.now();
+            socialSay(social.askForItem(player, wantedItem.label, count), 300, 800);
+            askLimiter.allow("ask:" + player);
+        }
+        return wantedItem;
+    }
+
+    function socialTick() {
+        if (!socialEnabled || !bot?.entity) return;
+
+        const near = nearbyPlayerList(10);
+
+        // greet a player who comes close
+        if (near[0] && greetLimiter.allow("near:" + near[0].name)) {
+            socialSay(social.greet(near[0].name));
+        }
+
+        if (!wantedItem) return;
+
+        // thank whoever handed the item over
+        const current = countWanted(wantedItem.name);
+        const delta = current - wantedItem.seen;
+        wantedItem.seen = current;
+        if (delta > 0 && wantedItem.askedAt && !isBusy()) {
+            wantedItem.received += delta;
+            const giver = near.find((p) => p.name !== CONTROLLER) || near[0];
+            if (Date.now() - wantedItem.lastThanked > 15000) {
+                wantedItem.lastThanked = Date.now();
+                socialSay(social.thankFor(giver ? giver.name : "", wantedItem.label), 600, 1400);
+            }
+            if (wantedItem.received >= wantedItem.count) wantedItem = null;
+            return;
+        }
+
+        // ask a newly met player for the item
+        const candidate = near.find((p) => p.name !== CONTROLLER);
+        if (candidate && askLimiter.allow("ask:" + candidate.name)) {
+            wantedItem.askedAt = Date.now();
+            socialSay(social.askForItem(candidate.name, wantedItem.label, Math.max(1, wantedItem.count - wantedItem.received)));
+        }
+    }
+
+    function startSocial() {
+        stopSocial();
+        socialReadyAt = Date.now() + 8000;
+        socialInterval = setInterval(socialTick, 4000);
+    }
+
+    function stopSocial() {
+        if (socialInterval) clearInterval(socialInterval);
+        socialInterval = null;
+    }
+
+    function onSocialPlayerJoined(player) {
+        if (!socialEnabled || !player || player.username === bot?.username) return;
+        if (Date.now() < socialReadyAt) return;
+        if (greetLimiter.allow("join:" + player.username)) {
+            socialSay(social.greet(player.username), 2500, 5000);
+        }
+    }
+
     async function collectItemsInArea(x1, y1, z1, x2, y2, z2, notify, shouldContinue = () => true) {
 
         const box = normalizeBox(x1, y1, z1, x2, y2, z2);
@@ -2475,7 +2703,6 @@ async function runSetupPanel() {
         }
 
         isCollecting = false;
-
         notify("Done collecting items.");
 
     }
@@ -3912,6 +4139,7 @@ function setSkin(value, notify) {
         });
 
         installTransferSupport(bot);
+        bot.on("playerJoined", onSocialPlayerJoined);
 
         bot.loadPlugin(pathfinder);
 
@@ -3951,6 +4179,7 @@ function setSkin(value, notify) {
             reconnectAttempts = 0;
             interactiveChatAvailable = false;
             if (authFlow) authFlow.onSpawn();
+            startSocial();
             connection.state = "connected";
             connection.reason = "";
             connection.attempt = 0;
@@ -4205,10 +4434,9 @@ function setSkin(value, notify) {
                 const lower = text.toLowerCase();
                 const now = Date.now();
                 const last = socialReplyCooldowns.get(username) || 0;
-                if (now - last >= 30000 && /^(hi|hello|hey|سلام|درود|salam)\b/i.test(lower)) {
-                    socialReplyCooldowns.set(username, now);
-                    const replies = ["Hey " + mention(username) + "!", "Hi " + mention(username) + ".", "سلام " + mention(username) + "."];
-                    bot.chat(replies[Math.floor(Math.random() * replies.length)]);
+                const intent = social.detectIntent(text);
+                if (socialEnabled && (intent === "greeting" || intent === "greetHow") && replyLimiter.allow(username)) {
+                    socialSay(social.replyFor(intent, username), 800, 2200);
                 }
                 return;
             }
@@ -4262,14 +4490,14 @@ function setSkin(value, notify) {
                         isAydreamTriggered;
 
                     if (shouldReply) {
-                        const now = Date.now();
-                        const last = socialReplyCooldowns.get(username) || 0;
-                        if (now - last >= 30000 && cleanMessage) {
-                            socialReplyCooldowns.set(username, now);
-                            generateReply("به " + username + " پاسخ بده. این پاسخ برای چت ماینکرفت و بات سرور است و نباید از واژه‌های «گپ»، «گروه» یا «گاردی» استفاده کند: " + cleanMessage, "polite", true)
-                                .then((reply) => {
-                                    if (reply && bot?.entity) bot.chat(reply);
-                                });
+                        const intent = social.detectIntent(cleanMessage);
+                        const addressed = isMentioned || isAydreamTriggered;
+                        if (socialEnabled && (addressed || intent) && cleanMessage && replyLimiter.allow(username)) {
+                            socialSay(
+                                (intent && social.replyFor(intent, username)) || social.genericReply(username),
+                                700,
+                                2000
+                            );
                         }
                     }
 
@@ -4735,6 +4963,76 @@ function setSkin(value, notify) {
 
                     collectItemsInArea(x1, y1, z1, x2, y2, z2, (msg) => bot.chat(msg));
 
+                    return;
+                }
+
+                // ====================================
+                // WOOD (chop N logs, pick them up, walk back)
+                // ====================================
+
+                if (command === "wood") {
+
+                    const count = parts.length ? Number(parts[0]) : 32;
+
+                    if (!Number.isInteger(count) || count < 1 || count > 256) {
+                        bot.chat("Usage: !wood [1-256]");
+                        return;
+                    }
+
+                    if (isBusy()) {
+                        bot.chat("I'm busy. Use !stop first.");
+                        return;
+                    }
+
+                    chopWood(count, (msg) => bot.chat(msg)).catch((error) => log("[ERROR] Chop:", error.message));
+
+                    return;
+                }
+
+                // ====================================
+                // SOCIAL (greetings, small talk, asking for items)
+                // ====================================
+
+                if (command === "social") {
+
+                    const arg = (parts[0] || "status").toLowerCase();
+
+                    if (arg === "on" || arg === "off") {
+                        socialEnabled = arg === "on";
+                        bot.chat("Social mode " + arg + ".");
+                        return;
+                    }
+
+                    bot.chat("Social mode is " + (socialEnabled ? "on" : "off") +
+                        (wantedItem ? ", wanted: " + wantedItem.count + " " + wantedItem.name : "") + ".");
+                    return;
+                }
+
+                if (command === "ask" || command === "want") {
+
+                    if (parts[0] && parts[0].toLowerCase() === "off") {
+                        wantedItem = null;
+                        bot.chat("Not asking for items anymore.");
+                        return;
+                    }
+
+                    if (!parts.length) {
+                        bot.chat("Usage: !ask <item> [count] [player] | !ask off");
+                        return;
+                    }
+
+                    const itemInput = parts[0];
+                    let count = 1;
+                    let rest = parts.slice(1);
+                    if (rest.length && /^\d+$/.test(rest[0])) {
+                        count = Math.max(1, Math.min(2304, Number(rest[0])));
+                        rest = rest.slice(1);
+                    }
+
+                    const wanted = startWanting(itemInput, count, rest[0] || null);
+                    bot.chat(wanted
+                        ? "OK, I will ask players for " + count + " " + wanted.name + "."
+                        : "Unknown item: " + itemInput);
                     return;
                 }
 
@@ -5263,7 +5561,7 @@ function setSkin(value, notify) {
                 }
 
                 if (command === "help") {
-                    bot.chat("Commands: help, players, near, health, coords, time, look, lookat, follow, come, goto, scan, block, find, sethome, home, delhome, equip, armor, drop, hand, eat, totem, weapon, tool, attack, jump, sprint, sneak, move, face, distance, where, watch, autopilot, clear, stop");
+                    bot.chat("Commands: help, wood, social, ask, players, near, health, coords, time, look, lookat, follow, come, goto, scan, block, find, sethome, home, delhome, equip, armor, drop, hand, eat, totem, weapon, tool, attack, jump, sprint, sneak, move, face, distance, where, watch, autopilot, clear, stop");
                     return;
                 }
 
@@ -5530,6 +5828,7 @@ function setSkin(value, notify) {
                     isMining = false;
                     isFarming = false;
                     isCollecting = false;
+                    isChopping = false;
                     navigator.setGoal(null);
                     bot.clearControlStates();
                     bot.chat("All tasks cleared.");
@@ -5695,6 +5994,7 @@ function setSkin(value, notify) {
                 );
 
                 lastKickReason = null;
+                stopSocial();
                 connection.state = "disconnected";
                 connection.reason = shownReason;
 
@@ -6543,7 +6843,7 @@ function setSkin(value, notify) {
                 isMining = false;
                 isFarming = false;
                 isCollecting = false;
-
+                isChopping = false;
                 navigator.setGoal(
                     null
                 );
