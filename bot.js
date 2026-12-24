@@ -19,6 +19,7 @@ const { createLogBuffer } = require("./lib/log-buffer");
 const social = require("./lib/social-chat");
 const wood = require("./lib/wood");
 const gather = require("./lib/gather");
+const { installProtocolCompat } = require("./lib/protocol-compat");
 const { validateSettings } = require("./lib/bot-settings");
 const {
     validTransferTarget,
@@ -4241,6 +4242,10 @@ function setSkin(value, notify) {
             version: VERSION,
             auth: "offline"
         });
+
+        // Servers with mods send packets (e.g. recipes of other mods) that a client
+        // without those mods cannot decode; keep the connection and report it.
+        installProtocolCompat(bot._client, { log });
 
         // Handles the server telling the client to move to another host
         // (transfer packet) and the cookies that usually come with it.
