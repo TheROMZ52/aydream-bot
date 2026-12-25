@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const net = require("node:net");
 const mc = require("minecraft-protocol");
-const { installProtocolCompat, buildPacketNames, readVarInt } = require("../lib/protocol-compat");
+const { installProtocolCompat, isPlausibleCommandTree, buildPacketNames, readVarInt } = require("../lib/protocol-compat");
 const minecraftData = require("minecraft-data");
 
 const VERSION = "1.20.1";
@@ -43,7 +43,7 @@ function freePort() {
 }
 
 /** Starts a server that sends `packet` right after login and returns what the client saw. */
-async function run(packet, { compat }) {
+async function run(packet, { compat, event = "declare_recipes" }) {
     const port = await freePort();
     const server = mc.createServer({ "online-mode": false, version: VERSION, port, host: "127.0.0.1", hideErrors: true });
     server.on("playerJoin", (serverClient) => {
@@ -52,21 +52,22 @@ async function run(packet, { compat }) {
 
     const client = mc.createClient({ host: "127.0.0.1", port, username: "CompatTest", version: VERSION, auth: "offline", hideErrors: true });
     const logs = [];
+    const errors = [];
     const handle = compat ? installProtocolCompat(client, { log: (m) => logs.push(m) }) : null;
 
     const result = await new Promise((resolve) => {
         const timer = setTimeout(() => resolve(null), 1500);
-        client.on("declare_recipes", (data) => {
+        client.on(event, (data) => {
             clearTimeout(timer);
             resolve(data);
         });
-        client.on("error", () => {});
+        client.on("error", (e) => errors.push(e.message));
     });
 
     client.end();
     server.close();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    return { result, logs, stats: handle?.stats };
+    return { result, logs, errors, stats: handle?.stats };
 }
 
 test("readVarInt and packet name lookup", () => {
@@ -112,11 +113,38 @@ test("with compat a purely vanilla recipes packet is still parsed normally", asy
     assert.deepEqual(logs, []);
 });
 
-test("trailing undecoded bytes are reported once and the decoded part is kept", async () => {
+test("recipes with undecoded trailing bytes (mod data) are passed on raw", async () => {
     const packet = recipesPacket([vanillaRecipe("a")], Buffer.alloc(9, 1));
     const { result, logs, stats } = await run(packet, { compat: true });
-    assert.ok(result);
-    assert.equal(result.recipes.length, 1);
-    assert.equal(stats.leftoverByPacket.get("declare_recipes"), 1);
+    assert.ok(Buffer.isBuffer(result.raw));
+    assert.equal(stats.fallbacks, 1);
     assert.match(logs[0], /9 undecoded trailing bytes/);
+});
+
+const COMMANDS_ID = 0x10;
+// root node only: flags 0, no children; then rootIndex 0
+const rootOnlyTree = Buffer.concat([varInt(COMMANDS_ID), varInt(1), Buffer.from([0]), varInt(0), varInt(0)]);
+
+test("a clean command tree is untouched", async () => {
+    const { result, logs } = await run(rootOnlyTree, { compat: true, event: "declare_commands" });
+    assert.equal(result.nodes.length, 1);
+    assert.deepEqual(logs, []);
+});
+
+test("a command tree with undecoded mod data becomes an empty tree instead of a disconnect", async () => {
+    const packet = Buffer.concat([rootOnlyTree, Buffer.alloc(62, 3)]);
+    const { result, logs, errors, stats } = await run(packet, { compat: true, event: "declare_commands" });
+    assert.equal(result.nodes.length, 1);
+    assert.deepEqual(result.nodes[0].children, []);
+    assert.deepEqual(errors, [], "the chat plugin must not reject the tree");
+    assert.equal(stats.fallbacks, 1);
+    assert.match(logs[0], /empty command tree/);
+});
+
+test("isPlausibleCommandTree detects out of range indexes", () => {
+    assert.equal(isPlausibleCommandTree({ nodes: [{ children: [0] }], rootIndex: 0 }), true);
+    assert.equal(isPlausibleCommandTree({ nodes: [{ children: [5] }], rootIndex: 0 }), false);
+    assert.equal(isPlausibleCommandTree({ nodes: [{ children: [], redirectNode: 9 }], rootIndex: 0 }), false);
+    assert.equal(isPlausibleCommandTree({ nodes: [], rootIndex: 0 }), false);
+    assert.equal(isPlausibleCommandTree(null), false);
 });
